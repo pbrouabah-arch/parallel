@@ -30,7 +30,10 @@ function validateChange(change) {
         throw new Error('Unsupported change target.');
     }
 
-    if (typeof change.field !== 'string' || !change.field.trim()) {
+    if (
+        typeof change.field !== 'string' ||
+        !change.field.trim()
+    ) {
         throw new Error('Change field is required.');
     }
 }
@@ -65,7 +68,9 @@ export function applySimulation(universe, change) {
             change.value !== null &&
             typeof change.value !== 'string'
         ) {
-            throw new Error('Issue value must be a string or null.');
+            throw new Error(
+                'Issue value must be a string or null.'
+            );
         }
 
         const issue = updatedUniverse.data.issues.find(
@@ -76,7 +81,50 @@ export function applySimulation(universe, change) {
             throw new Error('Issue not found.');
         }
 
-        issue[change.field] = change.value;
+        if (change.field === 'status') {
+            issue.status = change.value;
+
+            const normalizedStatus = String(
+                change.value ?? ''
+            ).trim().toLowerCase();
+
+            const doneStatuses = [
+                'done',
+                'completed',
+                'complete',
+                'resolved',
+                'closed',
+            ];
+
+            const inProgressStatuses = [
+                'in progress',
+                'in review',
+                'in development',
+                'under review',
+            ];
+
+            const newStatuses = [
+                'to do',
+                'open',
+                'backlog',
+                'selected for development',
+                'new',
+            ];
+
+            if (doneStatuses.includes(normalizedStatus)) {
+                issue.statusCategory = 'done';
+            } else if (
+                inProgressStatuses.includes(normalizedStatus)
+            ) {
+                issue.statusCategory = 'indeterminate';
+            } else if (newStatuses.includes(normalizedStatus)) {
+                issue.statusCategory = 'new';
+            } else {
+                issue.statusCategory = null;
+            }
+        } else {
+            issue[change.field] = change.value;
+        }
     }
 
     if (change.targetType === 'project') {

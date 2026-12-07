@@ -7,6 +7,13 @@ import { createUniverses } from './universe';
 import { createButterflyMoment } from './butterflyMoment';
 import { runSimulation } from './simulation';
 import { compareUniverses } from './comparison.js';
+import { extractCompletionEvents } from './jiraHistory.js';
+import {
+    calculateHistoricalThroughput,
+    calculateManualThroughput,
+    selectHybridThroughput,
+    generateProjectProjection,
+} from './projection.js';
 const resolver = new Resolver();
 
 const ISSUE_FIELDS = [
@@ -34,40 +41,219 @@ function validateProjectKey(value) {
 }
 
 // Shared Jira issues retrieval
+
+// Fetch all normalized Jira issues using pagination
 async function fetchProjectIssues(projectKey) {
-    const response = await api.asApp().requestJira(
-        route`/rest/api/3/search/jql`,
+    const allIssues = [];
+    let nextPageToken = null;
+
+    while (true) {
+        const requestBody = {
+            jql: `project = ${projectKey} ORDER BY created DESC`,
+            maxResults: 50,
+            fields: ISSUE_FIELDS,
+        };
+
+        if (nextPageToken) {
+            requestBody.nextPageToken = nextPageToken;
+        }
+
+        const response = await api.asApp().requestJira(
+            route`/rest/api/3/search/jql`,
+            {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(requestBody),
+            }
+        );
+
+        if (!response.ok) {
+            const details = await response.text();
+
+            console.error(
+                'Jira issues API error:',
+                response.status,
+                details
+            );
+
+            throw new Error(
+                `Jira API returned status ${response.status}`
+            );
+        }
+
+        const data = await response.json();
+        const pageIssues = Array.isArray(data.issues)
+            ? data.issues
+            : [];
+
+        allIssues.push(...pageIssues);
+
+        if (!data.nextPageToken || pageIssues.length === 0) {
+            break;
+        }
+
+        nextPageToken = data.nextPageToken;
+    }
+
+    return normalizeJiraIssues(allIssues);
+}
+
+// Fetch Done status IDs for a Jira project
+async function fetchDoneStatusIds(projectKey) {
+    const projectResponse = await api.asApp().requestJira(
+        route`/rest/api/3/project/${projectKey}/statuses`,
         {
-            method: 'POST',
             headers: {
                 Accept: 'application/json',
-                'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-                jql: `project = ${projectKey} ORDER BY created DESC`,
-                maxResults: 50,
-                fields: ISSUE_FIELDS,
-            }),
         }
     );
 
-    if (!response.ok) {
-        const details = await response.text();
-
-        console.error(
-            'Jira issues API error:',
-            response.status,
-            details
-        );
-
+    if (!projectResponse.ok) {
         throw new Error(
-            `Jira API returned status ${response.status}`
+            `Failed to retrieve project statuses: ${projectResponse.status}`
         );
     }
 
-    const data = await response.json();
+    const projectData = await projectResponse.json();
 
-    return normalizeJiraIssues(data.issues || []);
+    const projectStatusIds = new Set(
+        projectData.flatMap((issueType) =>
+            Array.isArray(issueType.statuses)
+                ? issueType.statuses.map((status) => String(status.id))
+                : []
+        )
+    );
+
+    if (projectStatusIds.size === 0) {
+        return [];
+    }
+
+    const statusesResponse = await api.asApp().requestJira(
+        route`/rest/api/3/status`,
+        {
+            headers: {
+                Accept: 'application/json',
+            },
+        }
+    );
+
+    if (!statusesResponse.ok) {
+        throw new Error(
+            `Failed to retrieve Jira statuses: ${statusesResponse.status}`
+        );
+    }
+
+    const statuses = await statusesResponse.json();
+
+    return statuses
+        .filter((status) => {
+            const category = String(
+                status.statusCategory?.key ?? ''
+            ).toLowerCase();
+
+            return (
+                projectStatusIds.has(String(status.id)) &&
+                ['done', 'completed'].includes(category)
+            );
+        })
+        .map((status) => String(status.id));
+}
+
+
+// Fetch all changelog entries for one Jira issue
+async function fetchIssueChangelog(issueKey) {
+    const histories = [];
+    let startAt = 0;
+    const maxResults = 100;
+
+    while (true) {
+        const response = await api.asApp().requestJira(
+            route`/rest/api/3/issue/${issueKey}/changelog?startAt=${startAt}&maxResults=${maxResults}`,
+            {
+                headers: {
+                    Accept: 'application/json',
+                },
+            }
+        );
+
+        if (!response.ok) {
+            const details = await response.text();
+
+            console.error(
+                `Jira changelog API error for ${issueKey}:`,
+                response.status,
+                details
+            );
+
+            throw new Error(
+                `Unable to retrieve changelog for ${issueKey}.`
+            );
+        }
+
+        const data = await response.json();
+        const page = Array.isArray(data.values)
+            ? data.values
+            : [];
+
+        histories.push(...page);
+
+        if (data.isLast === true || page.length === 0) {
+            break;
+        }
+
+        startAt += page.length;
+    }
+
+    return histories;
+}
+
+/**
+ * Collect completion events for all issues in a Jira project.
+ */
+async function fetchProjectCompletionEvents(projectKey) {
+    // Retrieve project issues and Done status IDs
+    const [issues, doneStatusIds] = await Promise.all([
+        fetchProjectIssues(projectKey),
+        fetchDoneStatusIds(projectKey),
+    ]);
+
+    if (doneStatusIds.length === 0) {
+        return [];
+    }
+
+    const allEvents = [];
+    const batchSize = 5;
+
+    // Fetch changelogs in small batches
+    for (let i = 0; i < issues.length; i += batchSize) {
+        const batch = issues.slice(i, i + batchSize);
+
+        const batchResults = await Promise.all(
+            batch.map(async (issue) => {
+                if (!issue.key) {
+                    return [];
+                }
+
+                const changelog = await fetchIssueChangelog(
+                    issue.key
+                );
+
+                return extractCompletionEvents(
+                    issue.key,
+                    changelog,
+                    doneStatusIds
+                );
+            })
+        );
+
+        allEvents.push(...batchResults.flat());
+    }
+
+    return allEvents;
 }
 
 // Original connection test
@@ -228,10 +414,11 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             universes.universeB,
             butterflyMoment.scenarios.B.changes
         );
+
         const comparison = compareUniverses(
-         universes.baseline,
-         resultA.universe.data,
-         resultB.universe.data
+            universes.baseline,
+            resultA.universe.data,
+            resultB.universe.data
         );
 
         return {
@@ -239,7 +426,6 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             projectKey,
             butterflyMoment,
             baseline: universes.baseline,
-
             universeA: resultA.universe,
             universeB: resultB.universe,
             comparison,
@@ -254,6 +440,108 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
         return {
             success: false,
             message: error.message || 'Unable to run project simulation.',
+        };
+    }
+});
+
+// Generate a hybrid project projection
+resolver.define('getProjectProjection', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey) {
+            return {
+                success: false,
+                message: 'A valid projectKey is required.',
+            };
+        }
+
+        // Retrieve historical completion events
+        const completionEvents =
+            await fetchProjectCompletionEvents(projectKey);
+
+        // Calculate historical throughput using a 4-week window
+        const historicalThroughput =
+            calculateHistoricalThroughput(completionEvents);
+
+        // Select historical or manual throughput
+        let throughputData;
+
+        if (historicalThroughput.completedIssues >= 4) {
+            throughputData = selectHybridThroughput(
+                historicalThroughput
+            );
+        } else {
+            const manualCompletedIssues =
+                payload?.manualThroughput?.completedIssues;
+
+            const manualPeriodWeeks =
+                payload?.manualThroughput?.periodWeeks ?? 4;
+
+            if (
+                !Number.isInteger(manualCompletedIssues) ||
+                manualCompletedIssues < 0
+            ) {
+                return {
+                    success: false,
+                    requiresManualThroughput: true,
+                    historicalCompletions:
+                        historicalThroughput.completedIssues,
+                    message:
+                        'Historical data is insufficient. Please provide manual throughput.',
+                };
+            }
+
+            const manualThroughput = calculateManualThroughput(
+                manualCompletedIssues,
+                manualPeriodWeeks
+            );
+
+            throughputData = selectHybridThroughput(
+                historicalThroughput,
+                manualThroughput
+            );
+        }
+
+        // Retrieve the current project snapshot
+        const issues = await fetchProjectIssues(projectKey);
+
+        const projectData = {
+            projectKey,
+            issues,
+        };
+
+        // Generate projection
+        const projection = generateProjectProjection(
+            projectData,
+            throughputData
+        );
+
+        return {
+            success: true,
+            projectKey,
+            historicalData: {
+                completedIssues:
+                    historicalThroughput.completedIssues,
+                windowDays:
+                    historicalThroughput.historicalWindowDays,
+                windowWeeks:
+                    historicalThroughput.historicalWindowWeeks,
+                windowStart:
+                    historicalThroughput.windowStart,
+                windowEnd:
+                    historicalThroughput.windowEnd,
+            },
+            projection,
+        };
+    } catch (error) {
+        console.error('getProjectProjection failed:', error);
+
+        return {
+            success: false,
+            message:
+                error.message ||
+                'Unable to generate project projection.',
         };
     }
 });
