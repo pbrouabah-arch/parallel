@@ -2,14 +2,80 @@
 import Resolver from '@forge/resolver';
 import api, { route } from '@forge/api';
 
+import { normalizeJiraIssues } from './normalizer';
+import { createUniverses } from './universe';
+import { createButterflyMoment } from './butterflyMoment';
+import { runSimulation } from './simulation';
+
 const resolver = new Resolver();
 
-// Keep the original connection test
+const ISSUE_FIELDS = [
+    'summary',
+    'status',
+    'assignee',
+    'issuetype',
+    'priority',
+    'created',
+    'updated',
+    'duedate',
+];
+
+// Validate project keys
+function validateProjectKey(value) {
+    if (typeof value !== 'string') {
+        return null;
+    }
+
+    const projectKey = value.trim().toUpperCase();
+
+    return /^[A-Z][A-Z0-9_]*$/.test(projectKey)
+        ? projectKey
+        : null;
+}
+
+// Shared Jira issues retrieval
+async function fetchProjectIssues(projectKey) {
+    const response = await api.asApp().requestJira(
+        route`/rest/api/3/search/jql`,
+        {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                jql: `project = ${projectKey} ORDER BY created DESC`,
+                maxResults: 50,
+                fields: ISSUE_FIELDS,
+            }),
+        }
+    );
+
+    if (!response.ok) {
+        const details = await response.text();
+
+        console.error(
+            'Jira issues API error:',
+            response.status,
+            details
+        );
+
+        throw new Error(
+            `Jira API returned status ${response.status}`
+        );
+    }
+
+    const data = await response.json();
+
+    return normalizeJiraIssues(data.issues || []);
+}
+
+// Original connection test
 resolver.define('getText', () => {
     return 'Hello, world!';
 });
 
-// Fetch available Jira projects
+// Fetch Jira projects
 resolver.define('getJiraProjects', async () => {
     try {
         const response = await api.asApp().requestJira(
@@ -22,12 +88,10 @@ resolver.define('getJiraProjects', async () => {
         );
 
         if (!response.ok) {
-            const errorDetails = await response.text();
-
             console.error(
                 'Jira projects API error:',
                 response.status,
-                errorDetails
+                await response.text()
             );
 
             return {
@@ -60,72 +124,19 @@ resolver.define('getJiraProjects', async () => {
     }
 });
 
-// Fetch Jira issues for a dynamically selected project
+// Fetch normalized Jira issues
 resolver.define('getJiraIssues', async ({ payload }) => {
     try {
-        const projectKey = payload?.projectKey?.trim().toUpperCase();
+        const projectKey = validateProjectKey(payload?.projectKey);
 
-        if (!projectKey || !/^[A-Z][A-Z0-9_]*$/.test(projectKey)) {
+        if (!projectKey) {
             return {
                 success: false,
                 message: 'A valid projectKey is required.',
             };
         }
 
-        const response = await api.asApp().requestJira(
-            route`/rest/api/3/search/jql`,
-            {
-                method: 'POST',
-                headers: {
-                    Accept: 'application/json',
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    jql: `project = ${projectKey} ORDER BY created DESC`,
-                    maxResults: 50,
-                    fields: [
-                        'summary',
-                        'status',
-                        'assignee',
-                        'issuetype',
-                        'priority',
-                        'created',
-                        'updated',
-                        'duedate',
-                    ],
-                }),
-            }
-        );
-
-        if (!response.ok) {
-            const errorDetails = await response.text();
-
-            console.error(
-                'Jira issues API error:',
-                response.status,
-                errorDetails
-            );
-
-            return {
-                success: false,
-                message: `Jira API returned status ${response.status}`,
-            };
-        }
-
-        const data = await response.json();
-
-        const issues = (data.issues || []).map((issue) => ({
-            id: issue.id,
-            key: issue.key,
-            summary: issue.fields.summary,
-            status: issue.fields.status?.name ?? null,
-            assignee: issue.fields.assignee?.displayName ?? null,
-            issueType: issue.fields.issuetype?.name ?? null,
-            priority: issue.fields.priority?.name ?? null,
-            created: issue.fields.created,
-            updated: issue.fields.updated,
-            dueDate: issue.fields.duedate,
-        }));
+        const issues = await fetchProjectIssues(projectKey);
 
         return {
             success: true,
@@ -139,6 +150,105 @@ resolver.define('getJiraIssues', async ({ payload }) => {
         return {
             success: false,
             message: 'Unable to retrieve Jira issues.',
+        };
+    }
+});
+
+// Create independent universes from the Jira baseline
+resolver.define('getProjectUniverses', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey) {
+            return {
+                success: false,
+                message: 'A valid projectKey is required.',
+            };
+        }
+
+        const issues = await fetchProjectIssues(projectKey);
+
+        const projectData = {
+            projectKey,
+            issues,
+        };
+
+        const universes = createUniverses(projectData);
+
+        return {
+            success: true,
+            projectKey,
+            total: issues.length,
+            ...universes,
+        };
+    } catch (error) {
+        console.error('getProjectUniverses failed:', error);
+
+        return {
+            success: false,
+            message: 'Unable to create project universes.',
+        };
+    }
+});
+
+// Run both manually defined scenarios
+resolver.define('runProjectSimulation', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey) {
+            return {
+                success: false,
+                message: 'A valid projectKey is required.',
+            };
+        }
+
+        const butterflyMoment = createButterflyMoment(
+            payload?.butterflyMoment
+        );
+
+        const issues = await fetchProjectIssues(projectKey);
+
+        const projectData = {
+            projectKey,
+            issues,
+        };
+
+        const universes = createUniverses(
+            projectData,
+            butterflyMoment
+        );
+
+        const resultA = runSimulation(
+            universes.universeA,
+            butterflyMoment.scenarios.A.changes
+        );
+
+        const resultB = runSimulation(
+            universes.universeB,
+            butterflyMoment.scenarios.B.changes
+        );
+
+        return {
+            success: true,
+            projectKey,
+            butterflyMoment,
+            baseline: universes.baseline,
+
+            universeA: resultA.universe,
+            universeB: resultB.universe,
+
+            simulationSummary: {
+                universeAChanges: resultA.appliedChanges,
+                universeBChanges: resultB.appliedChanges,
+            },
+        };
+    } catch (error) {
+        console.error('runProjectSimulation failed:', error);
+
+        return {
+            success: false,
+            message: error.message || 'Unable to run project simulation.',
         };
     }
 });

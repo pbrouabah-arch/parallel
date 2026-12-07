@@ -1,6 +1,6 @@
 
 modules:
-  jira:adminPage:
+  jira:globalPage:
     - key: parallel-hello-world-admin-page
       resource: main
       resolver:
