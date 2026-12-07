@@ -6,7 +6,7 @@ import { normalizeJiraIssues } from './normalizer';
 import { createUniverses } from './universe';
 import { createButterflyMoment } from './butterflyMoment';
 import { runSimulation } from './simulation';
-
+import { compareUniverses } from './comparison.js';
 const resolver = new Resolver();
 
 const ISSUE_FIELDS = [
@@ -228,6 +228,11 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             universes.universeB,
             butterflyMoment.scenarios.B.changes
         );
+        const comparison = compareUniverses(
+         universes.baseline,
+         resultA.universe.data,
+         resultB.universe.data
+        );
 
         return {
             success: true,
@@ -237,7 +242,7 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
 
             universeA: resultA.universe,
             universeB: resultB.universe,
-
+            comparison,
             simulationSummary: {
                 universeAChanges: resultA.appliedChanges,
                 universeBChanges: resultB.appliedChanges,
