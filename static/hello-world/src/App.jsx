@@ -1,5 +1,5 @@
 ﻿import './App.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import appPackage from '../package.json';
 
 // Vite local previews can also run inside an iframe, so iframe detection alone
@@ -148,10 +148,79 @@ const createSimulationDraft = () => ({
     projectKey: '',
     butterflyMoment: { title: '', description: '', importance: '' },
     universes: {
-        A: {},
-        B: { change: '' },
+        A: { description: '', changes: [] },
+        B: { description: '', changes: [] },
     },
 });
+
+function validateScenarioChanges(scenario, issues, label) {
+    if (!Array.isArray(scenario.changes) || scenario.changes.length === 0) {
+        return `Add at least one supported change to Universe ${label}.`;
+    }
+
+    for (const change of scenario.changes) {
+        if (change.targetType === 'project') {
+            const teamSize = Number(change.value);
+            if (!String(change.value ?? '').trim() || change.field !== 'teamSize' || !Number.isInteger(teamSize) || teamSize < 0) {
+                return `Enter a non-negative whole-number team size for Universe ${label}.`;
+            }
+            continue;
+        }
+
+        if (change.targetType !== 'issue' || !ISSUE_CHANGE_FIELDS.some((field) => field.value === change.field)) {
+            return `Choose a supported Jira issue field for Universe ${label}.`;
+        }
+        if (!change.issueKey || !issues.some((issue) => issue.key === change.issueKey)) {
+            return `Select an available Jira issue for each Universe ${label} issue change.`;
+        }
+        if (change.field === 'status' && !String(change.value || '').trim()) {
+            return `Choose a status for each Universe ${label} status change.`;
+        }
+    }
+    return '';
+}
+
+function createSimulationPayload(project, draft, issues) {
+    const validationError = validateScenarioChanges(draft.universes.A, issues, 'A')
+        || validateScenarioChanges(draft.universes.B, issues, 'B');
+    if (validationError) return { error: validationError };
+    if (!project?.key) return { error: 'Select a Jira project before running the simulation.' };
+
+    const scenarioPayload = (label) => ({
+        title: `Universe ${label}`,
+        description: draft.universes[label].description.trim(),
+        changes: draft.universes[label].changes.map((change) => ({
+            targetType: change.targetType,
+            field: change.field,
+            value: change.targetType === 'project'
+                ? Number(change.value)
+                : change.field === 'assignee' && !String(change.value || '').trim()
+                    ? null
+                    : String(change.value || '').trim() || null,
+            ...(change.targetType === 'issue' ? { issueKey: change.issueKey } : {}),
+        })),
+    });
+
+    const { title, description, importance } = draft.butterflyMoment;
+    if (![title, description, importance].every((value) => typeof value === 'string' && value.trim())) {
+        return { error: 'Complete the Butterfly Moment title, description, and reason before running.' };
+    }
+
+    return {
+        payload: {
+            projectKey: project.key,
+            butterflyMoment: {
+                title: title.trim(),
+                description: description.trim(),
+                reason: importance.trim(),
+                scenarios: {
+                    A: scenarioPayload('A'),
+                    B: scenarioPayload('B'),
+                },
+            },
+        },
+    };
+}
 
 function SimulationSetupFrame({ project, step, children }) {
     const steps = ['Butterfly Moment', 'Universes A & B', 'Review & Run'];
@@ -203,96 +272,350 @@ function ButterflyMomentScreen({ project, values, setValues, onBack, onNext }) {
     </SimulationSetupFrame>;
 }
 
-function BaselineUniversePanel({ project, issueState, onRetry, compact = false }) {
+const ISSUE_CHANGE_FIELDS = [
+    { value: 'summary', label: 'Summary' },
+    { value: 'status', label: 'Status' },
+    { value: 'assignee', label: 'Assignee' },
+    { value: 'priority', label: 'Priority' },
+    { value: 'dueDate', label: 'Due date' },
+];
+const STATUS_CHANGE_OPTIONS = ['To Do', 'In Progress', 'Done', 'Resolved', 'Closed'];
+
+function BaselineContextPanel({ project, issueState, onRetry }) {
     const issues = issueState.issues || [];
     const assignees = [...new Set(issues.map((issue) => issue.assignee).filter(Boolean))];
-    const statusCounts = issues.reduce((counts, issue) => {
-        const status = issue.status || 'Status unavailable';
-        counts[status] = (counts[status] || 0) + 1;
-        return counts;
-    }, {});
-
-    return <article className={`universe-config-card universe-config-a universe-baseline-panel${compact ? ' is-compact' : ''}`} aria-labelledby="universe-a-title">
-        <header className="universe-baseline-heading">
-            <span className="universe-step-tag">BASELINE</span>
-            <h2 id="universe-a-title">Universe <span>A</span></h2>
-            <p>Current Reality / Original Timeline</p>
-            <small>Reference point for comparing the alternative future.</small>
-        </header>
-        <div className="universe-baseline-body">
-            <section className="baseline-project" aria-label="Jira project">
-                <span className="baseline-project-icon" aria-hidden="true">{(project.key || 'J').slice(0, 1)}</span>
-                <div><h3>{project.name}</h3><p>{project.key} <span>·</span> {project.projectTypeKey || 'Jira project'}</p></div>
-            </section>
-            {issueState.loading ? (
-                <div className="baseline-state" role="status"><span className="loading-indicator" /> Loading current Jira project data…</div>
-            ) : issueState.error ? (
-                <div className="baseline-state baseline-error" role="alert"><span>{issueState.error}</span><button type="button" className="retry-button" onClick={onRetry}>Try again</button></div>
-            ) : (
-                <>
-                    <div className="baseline-metrics" aria-label="Available Jira project metrics">
-                        <article><strong>{issues.length}</strong><span>Recent issues loaded</span><small>Up to 50 from Jira</small></article>
-                        <article><strong>{assignees.length}</strong><span>Assigned teammates</span><small>Across issues in view</small></article>
-                    </div>
-                    <section className="baseline-detail-section" aria-label="Current Jira issue statuses">
-                        <h3>Current status</h3>
-                        {issues.length ? <div className="baseline-status-list">{Object.entries(statusCounts).map(([status, count]) => <span key={status}>{status}<b>{count}</b></span>)}</div> : <p className="baseline-empty">No Jira issues were returned for this project.</p>}
-                    </section>
-                    <section className="baseline-detail-section" aria-label="Jira team members">
-                        <h3>Team on these issues</h3>
-                        {assignees.length ? <div className="baseline-team-list">{assignees.slice(0, 6).map((assignee) => <span key={assignee}>{assignee}</span>)}</div> : <p className="baseline-empty">{issues.length ? 'No assignees are present in the issues returned.' : 'No team data is available without Jira issues.'}</p>}
-                    </section>
-                    {!compact && issues.length > 0 && <section className="baseline-detail-section baseline-issue-section" aria-label="Recent Jira issues">
-                        <h3>Recent issues <span>Showing {Math.min(issues.length, 4)} of {issues.length} loaded</span></h3>
-                        <ul>{issues.slice(0, 4).map((issue) => <li key={issue.id || issue.key}><div><strong>{issue.key}</strong><span>{issue.summary || 'Untitled issue'}</span></div><small>{issue.status || 'Status unavailable'}</small></li>)}</ul>
-                    </section>}
-                </>
-            )}
-            <p className="baseline-source-note">{IS_LOCAL_PREVIEW ? 'Local preview · sample Jira data' : 'Source: connected Jira project and its recent issues'}</p>
+    return <article className="baseline-context-panel" aria-label="Original Jira baseline">
+        <div className="baseline-context-heading">
+            <div><span className="universe-step-tag">BASELINE</span><h2>Current Jira Project</h2><p>{project.name} <span>·</span> {project.key}</p></div>
+            <small>{IS_LOCAL_PREVIEW ? 'Local preview · sample data' : 'Live Jira snapshot · read-only'}</small>
         </div>
+        {issueState.loading ? (
+            <div className="baseline-context-state" role="status"><span className="loading-indicator" /> Loading baseline issues…</div>
+        ) : issueState.error ? (
+            <div className="baseline-context-state baseline-context-error" role="alert"><span>{issueState.error}</span><button type="button" className="retry-button" onClick={onRetry}>Try again</button></div>
+        ) : issues.length ? (
+            <div className="baseline-context-metrics">
+                <span><strong>{issues.length}</strong> Jira issues</span>
+                <span><strong>{assignees.length}</strong> assignees represented</span>
+                <span>Statuses: {Object.entries(issues.reduce((counts, issue) => {
+                    const status = issue.status || 'Unknown';
+                    counts[status] = (counts[status] || 0) + 1;
+                    return counts;
+                }, {})).map(([status, count]) => `${status} ${count}`).join(' · ')}</span>
+            </div>
+        ) : (
+            <div className="baseline-context-state" role="status">No Jira issues were returned for this project.</div>
+        )}
+        <p className="baseline-context-note">Universe A and Universe B are each generated independently from this same baseline. Neither changes Jira.</p>
     </article>;
 }
 
-function AlternativeUniversePanel({ config, onChange }) {
-    return <article className="universe-config-card universe-config-b universe-alternative-panel" aria-labelledby="universe-b-title">
-        <header className="universe-alternative-heading">
-            <span className="universe-step-tag">ALTERNATIVE</span>
-            <h2 id="universe-b-title">Universe <span>B</span></h2>
-            <p>Alternative Future / What If?</p>
-            <small>Describe the change you want to explore against the same project baseline.</small>
+function ScenarioChangeEditor({ change, index, issues, onChange, onRemove, universe }) {
+    const selectableIssues = issues.slice(0, 50);
+    const fieldOptions = change.targetType === 'issue'
+        ? ISSUE_CHANGE_FIELDS
+        : [{ value: 'teamSize', label: 'Team size' }];
+    const observedStatuses = issues.map((issue) => issue.status).filter(Boolean);
+    const statusOptions = [...new Set([...STATUS_CHANGE_OPTIONS, ...observedStatuses])];
+    const valueId = `universe-${universe.toLowerCase()}-change-${index}-value`;
+    const valueLabel = fieldOptions.find((field) => field.value === change.field)?.label || 'Value';
+    const setField = (field, value) => onChange({ ...change, [field]: value });
+
+    return <article className="scenario-change-card">
+        <div className="scenario-change-header"><strong>Change {index + 1}</strong><button type="button" className="scenario-remove-button" onClick={onRemove} aria-label={`Remove change ${index + 1} from Universe ${universe}`}>Remove</button></div>
+        <div className="scenario-change-grid">
+            <label>Apply to<select value={change.targetType} onChange={(event) => {
+                const targetType = event.target.value;
+                onChange({
+                    targetType,
+                    field: targetType === 'issue' ? 'summary' : 'teamSize',
+                    value: '',
+                    ...(targetType === 'issue' && issues.length ? { issueKey: issues[0].key } : {}),
+                });
+            }}><option value="issue">Jira issue</option><option value="project">Project</option></select></label>
+            {change.targetType === 'issue' && <label>Jira issue<select value={change.issueKey || ''} onChange={(event) => setField('issueKey', event.target.value)}><option value="">Select an issue</option>{selectableIssues.map((issue) => <option key={issue.key} value={issue.key}>{issue.key} · {issue.summary || 'Untitled issue'}</option>)}</select></label>}
+            <label>Field<select value={change.field} onChange={(event) => onChange({ ...change, field: event.target.value, value: '' })}>{fieldOptions.map((field) => <option key={field.value} value={field.value}>{field.label}</option>)}</select></label>
+            <label htmlFor={valueId}>{valueLabel}
+                {change.targetType === 'project' ? (
+                    <input id={valueId} type="number" min="0" step="1" value={change.value} placeholder="e.g. 6" onChange={(event) => setField('value', event.target.value)} />
+                ) : change.field === 'status' ? (
+                    <select id={valueId} value={change.value} onChange={(event) => setField('value', event.target.value)}><option value="">Choose a status</option>{statusOptions.map((status) => <option key={status} value={status}>{status}</option>)}</select>
+                ) : change.field === 'dueDate' ? (
+                    <input id={valueId} type="date" value={change.value} onChange={(event) => setField('value', event.target.value)} />
+                ) : (
+                    <input id={valueId} type="text" maxLength={500} value={change.value} placeholder={change.field === 'assignee' ? 'Display name (blank to unassign)' : `Enter ${valueLabel.toLowerCase()}`} onChange={(event) => setField('value', event.target.value)} />
+                )}
+            </label>
+        </div>
+        {change.targetType === 'project' && <p className="scenario-field-note">Team size is recorded in the scenario data; it is not part of the backend’s issue comparison metrics.</p>}
+        {change.targetType === 'issue' && !issues.length && <p className="scenario-field-note" role="status">No Jira issues are available to target. Retry the baseline load or use the project-level team size change.</p>}
+        {change.targetType === 'issue' && issues.length > 50 && <p className="scenario-field-note">Select from the 50 most recently created Jira issues.</p>}
+    </article>;
+}
+
+function UniverseScenarioPanel({ label, config, issues, onChange }) {
+    const updateChange = (index, change) => {
+        onChange((current) => ({ ...current, changes: current.changes.map((item, itemIndex) => itemIndex === index ? change : item) }));
+    };
+    const addChange = () => {
+        onChange((current) => ({ ...current, changes: [...current.changes, { targetType: 'issue', field: 'summary', value: '', ...(issues.length ? { issueKey: issues[0].key } : {}) }] }));
+    };
+    const removeChange = (index) => {
+        onChange((current) => ({ ...current, changes: current.changes.filter((_, itemIndex) => itemIndex !== index) }));
+    };
+
+    return <article className={`universe-config-card universe-config-${label.toLowerCase()} universe-scenario-panel`} aria-labelledby={`universe-${label.toLowerCase()}-title`}>
+        <header className="universe-config-heading">
+            <span className="universe-step-tag">ALTERNATIVE FUTURE</span>
+            <h2 id={`universe-${label.toLowerCase()}-title`}>Universe <span>{label}</span></h2>
+            <p>Independent scenario from the original Jira baseline</p>
         </header>
-        <div className="universe-alternative-body">
-            <label htmlFor="universe-b-change">What would you like to change?</label>
-            <textarea id="universe-b-change" maxLength={1000} rows={9} value={config.change} placeholder="Add two developers to the team to accelerate development." onChange={(event) => onChange((current) => ({ ...current, change: event.target.value }))} />
-            <div className="alternative-input-footer"><span>Describe an alternative decision, event, or project condition.</span><small>{config.change.length} / 1000</small></div>
-            <div className="alternative-context-note"><span aria-hidden="true">↗</span><p>This change is a scenario assumption you provide. It is not a predicted or calculated result.</p></div>
+        <div className="universe-config-body">
+            <label className="scenario-description-label">Scenario description <span>Optional context</span>
+                <textarea maxLength={500} rows={2} value={config.description} placeholder="Describe this possible future…" onChange={(event) => {
+                    const description = event.target.value;
+                    onChange((current) => ({ ...current, description }));
+                }} />
+            </label>
+            <div className="scenario-changes-heading"><h3>Hypothetical changes</h3><p>Only supported Jira issue fields and project team size can be changed.</p></div>
+            {config.changes.map((change, index) => <ScenarioChangeEditor key={`${label}-${index}`} universe={label} change={change} index={index} issues={issues} onChange={(nextChange) => updateChange(index, nextChange)} onRemove={() => removeChange(index)} />)}
+            <button type="button" className="scenario-add-button" onClick={addChange}>＋ Add a change</button>
         </div>
     </article>;
 }
 
 function UniversesScreen({ project, issueState, values, setValues, onRetry, onBack, onNext }) {
+    const issues = issueState.issues || [];
     return <SimulationSetupFrame project={project} step={2}>
-        <div className="universes-comparison" aria-label="Compare the Jira baseline with an alternative future">
-            <BaselineUniversePanel project={project} issueState={issueState} onRetry={onRetry} />
+        <BaselineContextPanel project={project} issueState={issueState} onRetry={onRetry} />
+        <div className="universes-comparison" aria-label="Configure two independent futures from the Jira baseline">
+            <UniverseScenarioPanel label="A" config={values.A} issues={issues} onChange={(update) => setValues((current) => ({ ...current, A: typeof update === 'function' ? update(current.A) : update }))} />
             <div className="universes-vs" aria-hidden="true"><span>VS</span></div>
-            <AlternativeUniversePanel config={values.B} onChange={(update) => setValues((current) => ({ ...current, B: update(current.B) }))} />
+            <UniverseScenarioPanel label="B" config={values.B} issues={issues} onChange={(update) => setValues((current) => ({ ...current, B: typeof update === 'function' ? update(current.B) : update }))} />
         </div>
         <footer className="universe-step-actions"><button type="button" className="moment-back-button" onClick={onBack}>← Back to Butterfly Moment</button><button type="button" className="moment-continue-button" onClick={onNext}>Next: Review &amp; Run →</button></footer>
     </SimulationSetupFrame>;
 }
 
-function ReviewRunScreen({ project, issueState, draft, onRetry, onBack, onBackToMoment }) {
+function formatScenarioChange(change) {
+    const target = change.targetType === 'issue' ? change.issueKey : 'Project';
+    const value = change.field === 'teamSize'
+        ? `${change.value} people`
+        : change.field === 'assignee' && !change.value
+            ? 'Unassigned'
+            : String(change.value ?? '');
+    return `${target} · ${change.field} → ${value || 'Not set'}`;
+}
+
+function ReviewRunScreen({ project, draft, runLoading, runError, onRun, onBack, onBackToMoment }) {
+    const scenarios = ['A', 'B'];
     return <SimulationSetupFrame project={project} step={3}>
         <section className="simulation-review" aria-labelledby="review-title"><p className="universe-step-tag">STEP 03</p><h2 id="review-title">Review &amp; Run</h2><p className="review-intro">Review the Butterfly Moment and both universe configurations before running.</p>
             <article className="review-moment-card"><h3>Butterfly Moment</h3><p><strong>{draft.butterflyMoment.title}</strong></p><p>{draft.butterflyMoment.description}</p><p>{draft.butterflyMoment.importance}</p></article>
-            <div className="review-universe-grid">
-                <BaselineUniversePanel project={project} issueState={issueState} onRetry={onRetry} compact />
-                <article className="review-universe-card universe-config-b review-alternative-card"><span className="universe-step-tag">ALTERNATIVE · USER-PROVIDED</span><h3>Universe B — Alternative Future</h3><p>{draft.universes.B.change.trim() || 'No alternative change provided.'}</p></article>
-            </div>
-            <p className="run-unavailable-note" role="status">Simulation execution is not connected. There are no backend-calculated results to show; separate impact, scope, and timing inputs are not supported by the current app.</p>
+            <div className="review-project-context"><strong>Jira project</strong><span>{project.name} · {project.key}</span></div>
+            <div className="review-universe-grid">{scenarios.map((label) => {
+                const scenario = draft.universes[label];
+                return <article className={`review-universe-card universe-config-${label.toLowerCase()}`} key={label}>
+                    <span className="universe-step-tag">UNIVERSE {label} · USER-PROVIDED</span>
+                    <h3>Independent alternative</h3>
+                    <p className="review-scenario-description">{scenario.description.trim() || 'No scenario description provided.'}</p>
+                    <ul>{scenario.changes.map((change, index) => <li key={`${change.targetType}-${change.issueKey || change.field}-${index}`}>{formatScenarioChange(change)}</li>)}</ul>
+                </article>;
+            })}</div>
+            {runError && <p className="run-error-message" role="alert">{runError}<button type="button" onClick={onRun} disabled={runLoading}>Try again</button></p>}
         </section>
-        <footer className="universe-step-actions"><button type="button" className="moment-back-button" onClick={onBack}>← Back to Universes A &amp; B</button><button type="button" className="moment-back-button" onClick={onBackToMoment}>Back to Butterfly Moment</button><button type="button" className="moment-continue-button" disabled>Run Simulation</button></footer>
+        <footer className="universe-step-actions"><button type="button" className="moment-back-button" onClick={onBack} disabled={runLoading}>← Back to Universes A &amp; B</button><button type="button" className="moment-back-button" onClick={onBackToMoment} disabled={runLoading}>Back to Butterfly Moment</button><button type="button" className="moment-continue-button" onClick={onRun} disabled={runLoading}>{runLoading ? 'Running…' : 'Run Simulation'}</button></footer>
     </SimulationSetupFrame>;
+}
+
+const COMPARISON_METRICS = [
+    { key: 'totalIssues', label: 'Total issues' },
+    { key: 'completedIssues', label: 'Completed issues' },
+    { key: 'inProgressIssues', label: 'In progress' },
+    { key: 'notStartedIssues', label: 'Not started' },
+    { key: 'unknownStatusIssues', label: 'Unknown status' },
+    { key: 'unassignedIssues', label: 'Unassigned issues' },
+    { key: 'completionRate', label: 'Completion rate' },
+];
+
+function formatMetricValue(value, metric) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return 'Unavailable';
+    return metric === 'completionRate' ? `${value}%` : String(value);
+}
+
+function formatDifferenceValue(value, metric) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return 'Unavailable';
+    const formatted = metric === 'completionRate' ? `${Math.abs(value)}%` : String(Math.abs(value));
+    return value > 0 ? `+${formatted}` : value < 0 ? `−${formatted}` : formatted;
+}
+
+function actualChangeValue(change, universe) {
+    const data = universe?.data;
+    if (!data) return undefined;
+    if (change.targetType === 'project') return data.projectVariables?.[change.field];
+    const issue = Array.isArray(data.issues)
+        ? data.issues.find((item) => item.key === change.issueKey)
+        : null;
+    return issue ? issue[change.field] : undefined;
+}
+
+function displayActualValue(value) {
+    if (value === undefined) return 'Unavailable';
+    if (value === null || value === '') return 'Unassigned';
+    return typeof value === 'object' ? JSON.stringify(value) : String(value);
+}
+
+function UniverseResultDetails({ label, universe, changes, appliedChanges }) {
+    return <article className={`review-universe-card universe-config-${label.toLowerCase()} result-scenario-card`}>
+        <span className="universe-step-tag">UNIVERSE {label} · SIMULATED</span>
+        <h3>{universe?.scenario?.title || `Universe ${label}`}</h3>
+        <p className="review-scenario-description">{universe?.scenario?.description || 'No scenario description provided.'}</p>
+        <p className="result-applied-count">Backend-applied changes: {Number.isFinite(appliedChanges) ? appliedChanges : 'Unavailable'}</p>
+        <ul>{changes.map((change, index) => <li key={`${change.targetType}-${change.issueKey || change.field}-${index}`}>
+            <span>{formatScenarioChange(change)}</span>
+            <small>Simulated value: {displayActualValue(actualChangeValue(change, universe))}</small>
+        </li>)}</ul>
+    </article>;
+}
+
+function SimulationResultsScreen({ project, result, draft, onBack, onNewSimulation }) {
+    const comparison = result?.comparison || {};
+    const baseline = comparison.baseline || {};
+    const universeA = comparison.universeA || {};
+    const universeB = comparison.universeB || {};
+    const differences = comparison.differences || {};
+    const projectKey = result?.projectKey || result?.baseline?.projectKey || project.key;
+
+    return <section className="simulation-results-page" aria-labelledby="results-title">
+        <header className="results-heading"><p className="eyebrow">SIMULATION COMPLETE · {projectKey}</p><h1 id="results-title">Three project states. One comparison.</h1><p>Universe A and Universe B were simulated independently from the original Jira baseline.</p></header>
+        <section className="results-metrics-panel" aria-label="Baseline and universe comparison">
+            <div className="results-state-labels"><span>Baseline</span><span>Universe A</span><span>Δ A vs baseline</span><span>Universe B</span><span>Δ B vs baseline</span></div>
+            <div className="results-table-wrap"><table className="results-metrics-table">
+                <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Universe A</th><th scope="col">Difference</th><th scope="col">Universe B</th><th scope="col">Difference</th></tr></thead>
+                <tbody>{COMPARISON_METRICS.map((metric) => {
+                    const difference = differences[metric.key] || {};
+                    return <tr key={metric.key}>
+                        <th scope="row">{metric.label}</th>
+                        <td>{formatMetricValue(baseline[metric.key], metric.key)}</td>
+                        <td>{formatMetricValue(universeA[metric.key], metric.key)}</td>
+                        <td>{formatDifferenceValue(difference.differenceA, metric.key)}</td>
+                        <td>{formatMetricValue(universeB[metric.key], metric.key)}</td>
+                        <td>{formatDifferenceValue(difference.differenceB, metric.key)}</td>
+                    </tr>;
+                })}</tbody>
+            </table></div>
+            <p className="results-source-note">Metrics and differences are calculated by the simulation backend from the Jira baseline and each independent scenario.</p>
+        </section>
+        <section className="results-scenarios" aria-label="Simulated scenario details">
+            <UniverseResultDetails label="A" universe={result.universeA} changes={draft.universes.A.changes} appliedChanges={result.simulationSummary?.universeAChanges} />
+            <UniverseResultDetails label="B" universe={result.universeB} changes={draft.universes.B.changes} appliedChanges={result.simulationSummary?.universeBChanges} />
+        </section>
+        <ProjectProjectionPanel projectKey={project.key} />
+        <footer className="universe-step-actions"><button type="button" className="moment-back-button" onClick={onBack}>← Back to Review &amp; Run</button><button type="button" className="moment-continue-button" onClick={onNewSimulation}>New Simulation →</button></footer>
+    </section>;
+}
+
+function ProjectProjectionPanel({ projectKey }) {
+    const [projectionState, setProjectionState] = useState({ loading: false, error: '', result: null, requiresManualThroughput: false, historicalCompletions: null });
+    const [completedIssues, setCompletedIssues] = useState('');
+    const [periodWeeks, setPeriodWeeks] = useState('4');
+    const [manualError, setManualError] = useState('');
+    const requestLock = useRef(false);
+
+    async function requestProjection(manualThroughput) {
+        if (requestLock.current) return;
+        if (!IS_FORGE_CONTEXT) {
+            setProjectionState((current) => ({ ...current, error: 'Project projections can only be requested inside the Jira Forge app.' }));
+            return;
+        }
+
+        requestLock.current = true;
+        setProjectionState((current) => ({ ...current, loading: true, error: '' }));
+        setManualError('');
+        try {
+            const { invoke } = await import('@forge/bridge');
+            const payload = {
+                projectKey,
+                ...(manualThroughput ? { manualThroughput } : {}),
+            };
+            const response = await invoke('getProjectProjection', payload);
+            if (response?.requiresManualThroughput === true) {
+                setProjectionState({
+                    loading: false,
+                    error: '',
+                    result: null,
+                    requiresManualThroughput: true,
+                    historicalCompletions: response.historicalCompletions,
+                });
+                return;
+            }
+            if (response?.success !== true || !response.projection?.projection) {
+                setProjectionState({
+                    loading: false,
+                    error: response?.message || 'The projection service returned an invalid response.',
+                    result: null,
+                    requiresManualThroughput: false,
+                    historicalCompletions: null,
+                });
+                return;
+            }
+            setProjectionState({
+                loading: false,
+                error: '',
+                result: response,
+                requiresManualThroughput: false,
+                historicalCompletions: null,
+            });
+        } catch (error) {
+            setProjectionState({
+                loading: false,
+                error: error?.message || 'Unable to request a project projection.',
+                result: null,
+                requiresManualThroughput: false,
+                historicalCompletions: null,
+            });
+        } finally {
+            requestLock.current = false;
+        }
+    }
+
+    function submitManualThroughput(event) {
+        event.preventDefault();
+        const completed = Number(completedIssues);
+        const weeks = Number(periodWeeks);
+        if (!Number.isInteger(completed) || completed < 0) {
+            setManualError('Enter a non-negative whole number of completed issues.');
+            return;
+        }
+        if (!Number.isFinite(weeks) || weeks <= 0) {
+            setManualError('Enter a period greater than zero weeks.');
+            return;
+        }
+        requestProjection({ completedIssues: completed, periodWeeks: weeks });
+    }
+
+    const projection = projectionState.result?.projection?.projection;
+    return <section className="projection-panel" aria-labelledby="projection-title">
+        <div className="projection-panel-heading"><div><p className="eyebrow">SEPARATE PROJECT FORECAST</p><h2 id="projection-title">Project Projection</h2><p>Uses Jira history or user-provided throughput; this does not change the simulation results.</p></div>
+            {!projection && !projectionState.requiresManualThroughput && <button type="button" className="secondary-button" onClick={() => requestProjection()} disabled={projectionState.loading}>{projectionState.loading ? 'Calculating…' : 'Generate projection'}</button>}
+        </div>
+        {projectionState.loading && <div className="baseline-context-state" role="status"><span className="loading-indicator" /> Calculating projection from Jira history…</div>}
+        {projectionState.error && <div className="projection-error" role="alert"><span>{projectionState.error}</span><button type="button" className="retry-button" onClick={() => requestProjection()} disabled={projectionState.loading}>Try again</button></div>}
+        {projectionState.requiresManualThroughput && <form className="manual-throughput-form" onSubmit={submitManualThroughput}>
+            <p>Historical data is insufficient ({Number.isFinite(projectionState.historicalCompletions) ? projectionState.historicalCompletions : 'unavailable'} completed issues in the backend’s 4-week window). Provide the actual completed issue count and period to continue.</p>
+            <label>Issues completed<input type="number" min="0" step="1" value={completedIssues} onChange={(event) => setCompletedIssues(event.target.value)} required /></label>
+            <label>Period in weeks<input type="number" min="0.1" step="any" value={periodWeeks} onChange={(event) => setPeriodWeeks(event.target.value)} required /></label>
+            <button type="submit" className="secondary-button" disabled={projectionState.loading}>Generate with manual throughput</button>
+            {manualError && <p className="run-error-message" role="alert">{manualError}</p>}
+        </form>}
+        {projection && <div className="projection-result">
+            <div><span>Estimated weeks</span><strong>{projection.estimatedWeeks === null || projection.estimatedWeeks === undefined ? 'Unavailable' : projection.estimatedWeeks}</strong></div>
+            <div><span>Weekly throughput</span><strong>{projection.throughput?.weeklyThroughput ?? 'Unavailable'}</strong></div>
+            <div><span>Throughput source</span><strong>{projection.throughput?.source || 'Unavailable'}</strong></div>
+            <div><span>Remaining issues</span><strong>{projection.remainingTasks ?? 'Unavailable'}</strong></div>
+            <p>{(projectionState.result?.projection?.assumptions || []).join(' ')}</p>
+        </div>}
+    </section>;
 }
 
 function App() {
@@ -316,11 +639,15 @@ function App() {
     const [issueReloadKey, setIssueReloadKey] = useState(0);
     // This page reads only in-memory results. No records are present in the
     // current frontend flow, so the initial history is intentionally empty.
-    const [simulationResults] = useState([]);
+    const [simulationResults, setSimulationResults] = useState([]);
     const [selectedSimulation, setSelectedSimulation] = useState(null);
     const [isStartingSimulation, setIsStartingSimulation] = useState(false);
     const [simulationStep, setSimulationStep] = useState(1);
     const [simulationDraft, setSimulationDraft] = useState(createSimulationDraft);
+    const [simulationResult, setSimulationResult] = useState(null);
+    const [simulationRunLoading, setSimulationRunLoading] = useState(false);
+    const [simulationRunError, setSimulationRunError] = useState('');
+    const simulationRunLock = useRef(false);
     const momentValues = simulationDraft.butterflyMoment;
     const universeValues = simulationDraft.universes;
     const setMomentValues = (update) => setSimulationDraft((current) => ({
@@ -334,6 +661,62 @@ function App() {
     const [simulationQuery, setSimulationQuery] = useState('');
     const [simulationFilter, setSimulationFilter] = useState('All');
     const selectedProjectKey = selectedProject ? selectedProject.key : null;
+
+    async function runSimulation() {
+        if (simulationRunLock.current) return;
+        const request = createSimulationPayload(selectedProject, simulationDraft, currentIssueState.issues || []);
+        if (request.error) {
+            setSimulationRunError(request.error);
+            return;
+        }
+        if (!IS_FORGE_CONTEXT) {
+            setSimulationRunError('Run Simulation is available only inside the Jira Forge app. Local preview data is not sent to the backend.');
+            return;
+        }
+
+        simulationRunLock.current = true;
+        setSimulationRunLoading(true);
+        setSimulationRunError('');
+        try {
+            const { invoke } = await import('@forge/bridge');
+            const response = await invoke('runProjectSimulation', request.payload);
+            if (response?.success !== true) {
+                setSimulationRunError(response?.message || 'The simulation service could not complete this request.');
+                return;
+            }
+            if (
+                !response.baseline ||
+                !Array.isArray(response.baseline.issues) ||
+                !response.universeA?.data ||
+                !Array.isArray(response.universeA.data.issues) ||
+                !response.universeB?.data ||
+                !Array.isArray(response.universeB.data.issues) ||
+                !response.comparison ||
+                typeof response.comparison !== 'object'
+            ) {
+                setSimulationRunError('The simulation service returned an incomplete result. No results were displayed.');
+                return;
+            }
+
+            setSimulationResult(response);
+            setSimulationResults((current) => [...current, {
+                ...response,
+                id: `${response.projectKey}-${Date.now()}`,
+                title: response.butterflyMoment?.title || 'Simulation',
+                createdAt: new Date().toISOString(),
+                projectName: selectedProject.name,
+                projectKey: selectedProject.key,
+                momentTitle: response.butterflyMoment?.title,
+                butterflyMoment: response.butterflyMoment?.description,
+            }]);
+            setSimulationStep(4);
+        } catch (error) {
+            setSimulationRunError(error?.message || 'Unable to run the simulation. Check the Jira connection and try again.');
+        } finally {
+            simulationRunLock.current = false;
+            setSimulationRunLoading(false);
+        }
+    }
 
     useEffect(() => {
         try {
@@ -484,6 +867,8 @@ function App() {
         if (startingSimulation) {
             setSimulationStep(1);
             setSimulationDraft(createSimulationDraft());
+            setSimulationResult(null);
+            setSimulationRunError('');
         }
         setActiveNav(startingSimulation ? 'Simulations' : 'Projects');
     }
@@ -585,18 +970,20 @@ function App() {
 
                 {selectedProject && isStartingSimulation ? (
                     simulationStep === 1 ? <ButterflyMomentScreen project={selectedProject} values={momentValues} setValues={setMomentValues} onBack={backToProjectSelection} onNext={() => setSimulationStep(2)} />
-                        : simulationStep === 2 ? <UniversesScreen project={selectedProject} issueState={currentIssueState} values={universeValues} setValues={setUniverseValues} onRetry={() => setIssueReloadKey((key) => key + 1)} onBack={() => setSimulationStep(1)} onNext={() => setSimulationStep(3)} />
-                            : <ReviewRunScreen project={selectedProject} issueState={currentIssueState} draft={simulationDraft} onRetry={() => setIssueReloadKey((key) => key + 1)} onBack={() => setSimulationStep(2)} onBackToMoment={() => setSimulationStep(1)} />
+                        : simulationStep === 2 ? <UniversesScreen project={selectedProject} issueState={currentIssueState} values={universeValues} setValues={setUniverseValues} onRetry={() => setIssueReloadKey((key) => key + 1)} onBack={() => setSimulationStep(1)} onNext={() => { setSimulationRunError(''); setSimulationStep(3); }} />
+                            : simulationStep === 3 ? <ReviewRunScreen project={selectedProject} draft={simulationDraft} runLoading={simulationRunLoading} runError={simulationRunError} onRun={runSimulation} onBack={() => { setSimulationRunError(''); setSimulationStep(2); }} onBackToMoment={() => { setSimulationRunError(''); setSimulationStep(1); }} />
+                                : simulationResult ? <SimulationResultsScreen project={selectedProject} result={simulationResult} draft={simulationDraft} onBack={() => setSimulationStep(3)} onNewSimulation={() => showProjects(true)} />
+                                    : <section className="simulation-review" role="alert"><p>No successful simulation result is available.</p><button type="button" className="moment-back-button" onClick={() => setSimulationStep(3)}>Return to Review &amp; Run</button></section>
                 ) : selectedProject ? (
                     <section className="project-workspace" aria-labelledby="workspace-title">
                         <button type="button" className="back-button" onClick={showProjects}>← <span>Back to Projects</span></button>
                         <div className="workspace-heading"><div className="project-monogram" aria-hidden="true">{selectedProject.key.slice(0, 1)}</div><div><p className="eyebrow">PROJECT WORKSPACE · {selectedProject.key}</p><h1 id="workspace-title">{selectedProject.name}</h1><p className="workspace-description">Jira project {selectedProject.key}</p></div></div>
-                        <div className="project-details"><article className="detail-card"><span>Jira project key</span><strong>{selectedProject.key}</strong></article><article className="detail-card"><span>Issues returned (up to 50)</span><strong>{currentIssueState.loading ? 'Loading…' : currentIssueState.error ? '—' : currentIssueState.issues.length}</strong></article></div>
-                        <section className="recent-section" id="project-simulations" aria-labelledby="issues-title"><div className="section-heading"><div><p className="eyebrow">PROJECT WORKSPACE</p><h2 id="issues-title">Jira Issues</h2><p>Most recent issues for {selectedProject.key}, up to 50.</p></div></div>
+                        <div className="project-details"><article className="detail-card"><span>Jira project key</span><strong>{selectedProject.key}</strong></article><article className="detail-card"><span>Issues returned</span><strong>{currentIssueState.loading ? 'Loading…' : currentIssueState.error ? '—' : currentIssueState.issues.length}</strong></article></div>
+                        <section className="recent-section" id="project-simulations" aria-labelledby="issues-title"><div className="section-heading"><div><p className="eyebrow">PROJECT WORKSPACE</p><h2 id="issues-title">Jira Issues</h2><p>Showing the {Math.min(currentIssueState.issues.length, 50)} most recent issues for {selectedProject.key}.</p></div></div>
                             {currentIssueState.loading ? <div className="jira-state" role="status"><span className="loading-indicator" /> Loading issues for {selectedProject.key}…</div>
                                 : currentIssueState.error ? <div className="jira-state jira-error" role="alert"><span>{currentIssueState.error}</span><button type="button" className="retry-button" onClick={() => setIssueReloadKey((key) => key + 1)}>Try again</button></div>
                                     : currentIssueState.issues.length === 0 ? <div className="jira-state" role="status">No Jira issues were returned for this project.</div>
-                                        : <div className="jira-issue-list" aria-label={`Jira issues for ${selectedProject.key}`}>{currentIssueState.issues.map((issue) => <article className="jira-issue" key={issue.id || issue.key}><div className="jira-issue-main"><div className="jira-issue-meta"><strong>{issue.key}</strong><span>{issue.issueType || 'Issue'}</span></div><h3>{issue.summary || 'Untitled issue'}</h3><p>{issue.assignee ? `Assigned to ${issue.assignee}` : 'Unassigned'}{issue.priority ? ` · ${issue.priority} priority` : ''}</p></div><span className="jira-issue-status">{issue.status || 'No status'}</span></article>)}</div>}
+                                        : <div className="jira-issue-list" aria-label={`Jira issues for ${selectedProject.key}`}>{currentIssueState.issues.slice(0, 50).map((issue) => <article className="jira-issue" key={issue.id || issue.key}><div className="jira-issue-main"><div className="jira-issue-meta"><strong>{issue.key}</strong><span>{issue.issueType || 'Issue'}</span></div><h3>{issue.summary || 'Untitled issue'}</h3><p>{issue.assignee ? `Assigned to ${issue.assignee}` : 'Unassigned'}{issue.priority ? ` · ${issue.priority} priority` : ''}</p></div><span className="jira-issue-status">{issue.status || 'No status'}</span></article>)}</div>}
                         </section>
                     </section>
                 ) : activeNav === 'Simulations' && !isChoosingProject ? (
