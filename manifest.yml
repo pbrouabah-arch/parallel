@@ -45,6 +45,10 @@ permissions:
   scopes:
     - read:jira-work
     - storage:app
+  external:
+    fetch:
+      backend:
+        - generativelanguage.googleapis.com
 
 
 app:

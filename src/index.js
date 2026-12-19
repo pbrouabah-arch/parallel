@@ -9,7 +9,7 @@ import { runSimulation } from './simulation';
 import { compareUniverses } from './comparison.js';
 import { extractCompletionEvents } from './jiraHistory.js';
 import { analyzeDependencies } from './dependencyAnalysis.js';
-
+import { generateScenarioPlan } from './naturalLanguagePlanner.js';
 import {
     calculateHistoricalThroughput,
     calculateManualThroughput,
@@ -345,7 +345,62 @@ resolver.define('getJiraIssues', async ({ payload }) => {
         };
     }
 });
+// Generate two scenario plans from a natural-language decision
+resolver.define('generateScenarioPlan', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+        const decision = payload?.decision;
 
+        if (!projectKey) {
+            return {
+                success: false,
+                error: {
+                    code: 'INVALID_PROJECT_KEY',
+                    message: 'A valid projectKey is required.',
+                },
+            };
+        }
+
+        if (
+            typeof decision !== 'string' ||
+            decision.trim().length < 5 ||
+            decision.trim().length > 2000
+        ) {
+            return {
+                success: false,
+                error: {
+                    code: 'INVALID_DECISION',
+                    message: 'Decision must contain between 5 and 2000 characters.',
+                },
+            };
+        }
+
+        const issues = await fetchProjectIssues(projectKey);
+
+        const plan = await generateScenarioPlan({
+            decision: decision.trim(),
+            projectData: {
+                projectKey,
+                issues,
+            },
+        });
+
+        return {
+            projectKey,
+            ...plan,
+        };
+    } catch (error) {
+        console.error('generateScenarioPlan failed:', error);
+
+        return {
+            success: false,
+            error: {
+                code: 'PLAN_GENERATION_FAILED',
+                message: 'Unable to generate scenario plans.',
+            },
+        };
+    }
+});
 // Create independent universes from the Jira baseline
 resolver.define('getProjectUniverses', async ({ payload }) => {
     try {

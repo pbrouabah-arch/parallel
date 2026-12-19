@@ -43,6 +43,40 @@ function validateChange(change) {
 }
 
 /**
+ * Finds the actual Jira status category from
+ * another issue with the requested status.
+ *
+ * Does not guess categories from status names.
+ */
+function findStatusCategory(issues, requestedStatus) {
+    const normalizedStatus = String(
+        requestedStatus ?? ''
+    ).trim().toLowerCase();
+
+    if (!normalizedStatus) {
+        throw new Error('A valid status is required.');
+    }
+
+    const matchingIssue = issues.find(item => {
+        return (
+            typeof item.status === 'string' &&
+            item.status.trim().toLowerCase() === normalizedStatus &&
+            ['new', 'indeterminate', 'done'].includes(
+                item.statusCategory
+            )
+        );
+    });
+
+    if (!matchingIssue) {
+        throw new Error(
+            `Cannot determine Jira status category for "${requestedStatus}".`
+        );
+    }
+
+    return matchingIssue.statusCategory;
+}
+
+/**
  * Apply one change to a copied universe.
  */
 export function applySimulation(universe, change) {
@@ -86,46 +120,13 @@ export function applySimulation(universe, change) {
         }
 
         if (change.field === 'status') {
+            const statusCategory = findStatusCategory(
+                updatedUniverse.data.issues,
+                change.value
+            );
+
             issue.status = change.value;
-
-            const normalizedStatus = String(
-                change.value ?? ''
-            ).trim().toLowerCase();
-
-            const doneStatuses = [
-                'done',
-                'completed',
-                'complete',
-                'resolved',
-                'closed',
-            ];
-
-            const inProgressStatuses = [
-                'in progress',
-                'in review',
-                'in development',
-                'under review',
-            ];
-
-            const newStatuses = [
-                'to do',
-                'open',
-                'backlog',
-                'selected for development',
-                'new',
-            ];
-
-            if (doneStatuses.includes(normalizedStatus)) {
-                issue.statusCategory = 'done';
-            } else if (
-                inProgressStatuses.includes(normalizedStatus)
-            ) {
-                issue.statusCategory = 'indeterminate';
-            } else if (newStatuses.includes(normalizedStatus)) {
-                issue.statusCategory = 'new';
-            } else {
-                issue.statusCategory = null;
-            }
+            issue.statusCategory = statusCategory;
         } else {
             issue[change.field] = change.value;
         }
