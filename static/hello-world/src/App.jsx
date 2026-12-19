@@ -77,8 +77,8 @@ function NavIcon({ name }) {
     const paths = {
         Dashboard: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z" /><path d="M9 21v-7h6v7" /></>,
         Projects: <><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" /></>,
-        Simulations: <><path d="M4 17 9 12l4 3 7-8" /><path d="M15 7h5v5" /><path d="M3 4v16h18" /></>,
-        Settings: <><circle cx="12" cy="12" r="3" /><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1L16 21h-3l-.4-2.1a8 8 0 0 1-1.8-.5L9 19.5l-2.1-2.1 1.1-1.8a8 8 0 0 1-.5-1.8L5.5 13v-3l2.1-.4a8 8 0 0 1 .5-1.8L7 6l2.1-2.1 1.8 1.1a8 8 0 0 1 1.8-.5L13 2.5h3l.4 2.1a8 8 0 0 1 1.8.5L20 4l2 2-1.1 1.8a8 8 0 0 1 .5 1.8l2.1.4v3z" transform="translate(-2) scale(.92)" /></>,
+        Simulations: <><circle cx="5" cy="6" r="3" /><path d="M12 6h5a2 2 0 0 1 2 2v7" /><path d="m15 9-3-3 3-3" /><circle cx="19" cy="18" r="3" /><path d="M12 18H7a2 2 0 0 1-2-2V9" /><path d="m9 15 3 3-3 3" /></>,
+        Settings: <><path d="M10 5H3" /><path d="M12 19H3" /><path d="M14 3v4" /><path d="M16 17v4" /><path d="M21 12h-9" /><path d="M21 19h-5" /><path d="M21 5h-7" /><path d="M8 10v4" /><path d="M8 12H3" /></>,
         'Help & Support': <><circle cx="12" cy="12" r="9" /><path d="M9.7 9a2.4 2.4 0 1 1 4.2 1.6c-1.2 1.1-1.9 1.5-1.9 3" /><path d="M12 17h.01" /></>,
     };
     return <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
@@ -465,6 +465,83 @@ function displayActualValue(value) {
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
+function formatAnalysisCount(value) {
+    return Number.isFinite(value) ? String(value) : 'Not provided';
+}
+
+function AnalysisDistributionTable({ title, rows }) {
+    const entries = rows && typeof rows === 'object' && !Array.isArray(rows)
+        ? Object.entries(rows)
+        : [];
+
+    return <article className="analysis-data-card">
+        <h3>{title}</h3>
+        {entries.length ? <div className="analysis-table-wrap">
+            <table className="analysis-comparison-table">
+                <thead><tr><th scope="col">Category</th><th scope="col">Baseline</th><th scope="col">Universe A</th><th scope="col">Universe B</th></tr></thead>
+                <tbody>{entries.map(([category, values]) => <tr key={category}>
+                    <th scope="row">{category}</th>
+                    <td>{formatAnalysisCount(values?.baseline)}</td>
+                    <td>{formatAnalysisCount(values?.universeA)}</td>
+                    <td>{formatAnalysisCount(values?.universeB)}</td>
+                </tr>)}</tbody>
+            </table>
+        </div> : <p className="analysis-unavailable">No {title.toLowerCase()} data was returned.</p>}
+    </article>;
+}
+
+function RiskAnalysisSection({ comparison }) {
+    const unassignedByState = [
+        ['Baseline', comparison?.baseline?.unassignedIssues],
+        ['Universe A', comparison?.universeA?.unassignedIssues],
+        ['Universe B', comparison?.universeB?.unassignedIssues],
+    ];
+
+    return <section className="results-analysis-section" aria-labelledby="risk-analysis-title">
+        <header className="results-analysis-heading">
+            <p className="eyebrow">BACKEND COMPARISON DATA</p>
+            <h2 id="risk-analysis-title">Risk Analysis</h2>
+            <p>Available indicators are shown as returned; no risk levels are inferred.</p>
+        </header>
+        <div className="analysis-summary-grid">
+            <article className="analysis-data-card">
+                <h3>Unassigned tasks</h3>
+                <div className="analysis-state-values">{unassignedByState.map(([label, value]) => <div key={label}>
+                    <span>{label}</span><strong>{formatAnalysisCount(value)}</strong>
+                </div>)}</div>
+            </article>
+            <article className="analysis-data-card">
+                <h3>Deadline risks</h3>
+                <p className="analysis-unavailable">Deadline dates may exist in issue data, but the backend does not return deadline-risk results.</p>
+            </article>
+        </div>
+        <div className="analysis-data-grid">
+            <AnalysisDistributionTable title="Priority distribution" rows={comparison?.priorityComparison} />
+            <AnalysisDistributionTable title="Workload distribution" rows={comparison?.workloadComparison} />
+        </div>
+    </section>;
+}
+
+function DependenciesAnalysisSection() {
+    return <section className="results-analysis-section" aria-labelledby="dependencies-analysis-title">
+        <header className="results-analysis-heading">
+            <p className="eyebrow">BACKEND ANALYSIS DATA</p>
+            <h2 id="dependencies-analysis-title">Dependencies Analysis</h2>
+            <p>Dependency details are not part of the current simulation response.</p>
+        </header>
+        <div className="analysis-data-grid">
+            {[
+                ['Task dependencies', 'Dependency links are not returned.'],
+                ['Blocked tasks', 'Blocked-task analysis is not returned.'],
+                ['Unresolved dependencies', 'Unresolved-dependency analysis is not returned.'],
+            ].map(([title, message]) => <article className="analysis-data-card" key={title}>
+                <h3>{title}</h3>
+                <p className="analysis-unavailable">{message}</p>
+            </article>)}
+        </div>
+    </section>;
+}
+
 function UniverseResultDetails({ label, universe, changes, appliedChanges }) {
     return <article className={`review-universe-card universe-config-${label.toLowerCase()} result-scenario-card`}>
         <span className="universe-step-tag">UNIVERSE {label} · SIMULATED</span>
@@ -506,6 +583,8 @@ function SimulationResultsScreen({ project, result, draft, onBack, onNewSimulati
             </table></div>
             <p className="results-source-note">Metrics and differences are calculated by the simulation backend from the Jira baseline and each independent scenario.</p>
         </section>
+        <RiskAnalysisSection comparison={comparison} />
+        <DependenciesAnalysisSection />
         <section className="results-scenarios" aria-label="Simulated scenario details">
             <UniverseResultDetails label="A" universe={result.universeA} changes={draft.universes.A.changes} appliedChanges={result.simulationSummary?.universeAChanges} />
             <UniverseResultDetails label="B" universe={result.universeB} changes={draft.universes.B.changes} appliedChanges={result.simulationSummary?.universeBChanges} />
@@ -521,6 +600,7 @@ function ProjectProjectionPanel({ projectKey }) {
     const [periodWeeks, setPeriodWeeks] = useState('4');
     const [manualError, setManualError] = useState('');
     const requestLock = useRef(false);
+    const lastManualThroughput = useRef(null);
 
     async function requestProjection(manualThroughput) {
         if (requestLock.current) return;
@@ -530,7 +610,14 @@ function ProjectProjectionPanel({ projectKey }) {
         }
 
         requestLock.current = true;
-        setProjectionState((current) => ({ ...current, loading: true, error: '' }));
+        lastManualThroughput.current = manualThroughput || null;
+        setProjectionState((current) => ({
+            ...current,
+            loading: true,
+            error: '',
+            result: null,
+            requiresManualThroughput: Boolean(manualThroughput),
+        }));
         setManualError('');
         try {
             const { invoke } = await import('@forge/bridge');
@@ -549,7 +636,11 @@ function ProjectProjectionPanel({ projectKey }) {
                 });
                 return;
             }
-            if (response?.success !== true || !response.projection?.projection) {
+            if (
+                response?.success !== true ||
+                !response.projection?.projection ||
+                typeof response.projection.projection !== 'object'
+            ) {
                 setProjectionState({
                     loading: false,
                     error: response?.message || 'The projection service returned an invalid response.',
@@ -571,8 +662,8 @@ function ProjectProjectionPanel({ projectKey }) {
                 loading: false,
                 error: error?.message || 'Unable to request a project projection.',
                 result: null,
-                requiresManualThroughput: false,
-                historicalCompletions: null,
+                requiresManualThroughput: Boolean(manualThroughput),
+                historicalCompletions: manualThroughput ? projectionState.historicalCompletions : null,
             });
         } finally {
             requestLock.current = false;
@@ -581,6 +672,14 @@ function ProjectProjectionPanel({ projectKey }) {
 
     function submitManualThroughput(event) {
         event.preventDefault();
+        if (!completedIssues.trim()) {
+            setManualError('Enter the number of completed issues.');
+            return;
+        }
+        if (!periodWeeks.trim()) {
+            setManualError('Enter the period in weeks.');
+            return;
+        }
         const completed = Number(completedIssues);
         const weeks = Number(periodWeeks);
         if (!Number.isInteger(completed) || completed < 0) {
@@ -595,26 +694,65 @@ function ProjectProjectionPanel({ projectKey }) {
     }
 
     const projection = projectionState.result?.projection?.projection;
+    const historicalData = projectionState.result?.historicalData;
+    const assumptions = Array.isArray(projectionState.result?.projection?.assumptions)
+        ? projectionState.result.projection.assumptions
+        : [];
+    const projectionFields = projection ? [
+        ['Project key', projection.projectKey],
+        ['Estimated completion (weeks)', projection.estimatedWeeks],
+        ['Weekly throughput (issues/week)', projection.throughput?.weeklyThroughput],
+        ['Throughput source', projection.throughput?.source === 'jira_history'
+            ? 'Jira history'
+            : projection.throughput?.source === 'manual'
+                ? 'Manual throughput'
+                : projection.throughput?.source],
+        ['Remaining issues', projection.remainingTasks],
+        ['Total issues', projection.totalTasks],
+        ['Completed issues', projection.completedTasks],
+        ['Unknown-status issues', projection.unknownStatusIssues],
+        ['Projection status', projection.status],
+        ['Throughput window (weeks)', projection.throughput?.historicalWindowWeeks],
+    ] : [];
+    const displayProjectionValue = (value) => (
+        value === null || value === undefined || value === ''
+            ? 'Unavailable'
+            : String(value)
+    );
+
     return <section className="projection-panel" aria-labelledby="projection-title">
         <div className="projection-panel-heading"><div><p className="eyebrow">SEPARATE PROJECT FORECAST</p><h2 id="projection-title">Project Projection</h2><p>Uses Jira history or user-provided throughput; this does not change the simulation results.</p></div>
-            {!projection && !projectionState.requiresManualThroughput && <button type="button" className="secondary-button" onClick={() => requestProjection()} disabled={projectionState.loading}>{projectionState.loading ? 'Calculating…' : 'Generate projection'}</button>}
+            {!projectionState.requiresManualThroughput && <button type="button" className="secondary-button" onClick={() => requestProjection()} disabled={projectionState.loading}>{projectionState.loading ? 'Generating…' : projection ? 'Regenerate projection' : 'Generate projection'}</button>}
         </div>
-        {projectionState.loading && <div className="baseline-context-state" role="status"><span className="loading-indicator" /> Calculating projection from Jira history…</div>}
-        {projectionState.error && <div className="projection-error" role="alert"><span>{projectionState.error}</span><button type="button" className="retry-button" onClick={() => requestProjection()} disabled={projectionState.loading}>Try again</button></div>}
+        {projectionState.loading && <div className="baseline-context-state" role="status"><span className="loading-indicator" /> Generating project projection…</div>}
+        {projectionState.error && <div className="projection-error" role="alert"><span>{projectionState.error}</span><button type="button" className="retry-button" onClick={() => requestProjection(lastManualThroughput.current)} disabled={projectionState.loading}>Try again</button></div>}
         {projectionState.requiresManualThroughput && <form className="manual-throughput-form" onSubmit={submitManualThroughput}>
             <p>Historical data is insufficient ({Number.isFinite(projectionState.historicalCompletions) ? projectionState.historicalCompletions : 'unavailable'} completed issues in the backend’s 4-week window). Provide the actual completed issue count and period to continue.</p>
             <label>Issues completed<input type="number" min="0" step="1" value={completedIssues} onChange={(event) => setCompletedIssues(event.target.value)} required /></label>
-            <label>Period in weeks<input type="number" min="0.1" step="any" value={periodWeeks} onChange={(event) => setPeriodWeeks(event.target.value)} required /></label>
+            <label>Period in weeks<input type="number" min="0" step="any" value={periodWeeks} onChange={(event) => setPeriodWeeks(event.target.value)} required /></label>
             <button type="submit" className="secondary-button" disabled={projectionState.loading}>Generate with manual throughput</button>
             {manualError && <p className="run-error-message" role="alert">{manualError}</p>}
         </form>}
-        {projection && <div className="projection-result">
-            <div><span>Estimated weeks</span><strong>{projection.estimatedWeeks === null || projection.estimatedWeeks === undefined ? 'Unavailable' : projection.estimatedWeeks}</strong></div>
-            <div><span>Weekly throughput</span><strong>{projection.throughput?.weeklyThroughput ?? 'Unavailable'}</strong></div>
-            <div><span>Throughput source</span><strong>{projection.throughput?.source || 'Unavailable'}</strong></div>
-            <div><span>Remaining issues</span><strong>{projection.remainingTasks ?? 'Unavailable'}</strong></div>
-            <p>{(projectionState.result?.projection?.assumptions || []).join(' ')}</p>
-        </div>}
+        {!projection && !projectionState.loading && !projectionState.error && !projectionState.requiresManualThroughput && <p className="projection-empty-state" role="status">Generate a projection to view an estimate based on available Jira history or manual throughput.</p>}
+        {projection && <>
+            <div className="projection-result">{projectionFields.map(([label, value]) => <div key={label}><span>{label}</span><strong>{displayProjectionValue(value)}</strong></div>)}</div>
+            {historicalData && <details className="projection-history-details">
+                <summary>Historical throughput data</summary>
+                <div className="projection-history-grid">
+                    <div><span>Completed issues in history</span><strong>{displayProjectionValue(historicalData.completedIssues)}</strong></div>
+                    <div><span>Window (weeks)</span><strong>{displayProjectionValue(historicalData.windowWeeks)}</strong></div>
+                    <div><span>Window (days)</span><strong>{displayProjectionValue(historicalData.windowDays)}</strong></div>
+                    <div><span>Window start</span><strong>{displayProjectionValue(historicalData.windowStart)}</strong></div>
+                    <div><span>Window end</span><strong>{displayProjectionValue(historicalData.windowEnd)}</strong></div>
+                </div>
+            </details>}
+            <div className="projection-assumptions">
+                <h3>Projection assumptions</h3>
+                {assumptions.length
+                    ? <ul>{assumptions.map((assumption, index) => <li key={`${assumption}-${index}`}>{assumption}</li>)}</ul>
+                    : <p>No assumptions were returned.</p>}
+            </div>
+        </>}
     </section>;
 }
 
@@ -1014,7 +1152,7 @@ function App() {
                 ) : (
                     <>
                         <section className="hero" aria-labelledby="hero-title"><div className="hero-copy"><p className="eyebrow">{t('heroEyebrow')}</p><h1 id="hero-title">One project.<br /><span>Two possible futures.</span></h1><p className="hero-description">{t('heroDescription')}</p><button type="button" className="primary-button" onClick={() => showProjects(true)}>{t('startSimulation')} <span aria-hidden="true">→</span></button></div><div className="hero-pagination" aria-hidden="true"><i className="selected" /><i /><i /><i /></div></section>
-                        <section className="stats-grid" aria-label="Workspace statistics">{dashboardStats.map((stat) => <article className="stat-card" key={stat.title}><div className={`stat-icon stat-icon-${stat.icon}`} aria-hidden="true">{stat.icon === 'projects' ? '▰' : stat.icon === 'simulations' ? '⌘' : stat.icon === 'track' ? '✓' : '◷'}</div><div className="stat-copy"><strong>{stat.value}</strong><span>{stat.title}</span><small>{stat.detail}</small></div><span className="stat-spark" aria-hidden="true"><svg viewBox="0 0 90 34"><path d="M2 27 C18 27 18 24 28 21 S38 28 49 18 62 23 73 12 82 16 89 5" /></svg></span></article>)}</section>
+                        <section className="stats-grid" aria-label="Workspace statistics">{dashboardStats.map((stat) => <article className="stat-card" key={stat.title}><div className={`stat-icon stat-icon-${stat.icon}`} aria-hidden="true">{stat.icon === 'projects' ? '▰' : stat.icon === 'simulations' ? '⌘' : stat.icon === 'track' ? '✓' : '◷'}</div><div className="stat-copy"><strong>{stat.value}</strong><span>{stat.title}</span><small>{stat.detail}</small></div></article>)}</section>
                         <div className="dashboard-columns">{projectPanel}<section className="content-panel simulations-panel" id="recent-simulations" aria-labelledby="recent-title"><div className="panel-heading"><div className="panel-title-wrap"><span className="section-star history-mark" aria-hidden="true">◷</span><div><h2 id="recent-title">Recent Simulations</h2><p>{IS_LOCAL_PREVIEW ? 'Sample scenarios · local preview' : 'Your latest decision scenarios'}</p></div></div><button type="button" className="text-link" onClick={showSimulations}>View all <span aria-hidden="true">→</span></button></div>
                             {IS_LOCAL_PREVIEW ? <div className="simulation-list">{PREVIEW_SIMULATIONS.map((simulation, index) => <article className="simulation-row" key={simulation.id}><div className={`simulation-thumb simulation-thumb-${index}`} role="img" aria-label="Sample future cityscape thumbnail" /><div className="simulation-info"><h3>{simulation.title}</h3><p>{simulation.date} <span>· Sample</span></p></div><span className={`simulation-status ${simulation.tone}`}>{simulation.status}</span><button type="button" className="row-more" aria-label={`More options for ${simulation.title}`}>···</button></article>)}</div> : <div className="simulations-empty"><span className="empty-orbit" aria-hidden="true">✦</span><h3>No simulations yet</h3><p>Completed and in-progress simulations will appear here.</p><button type="button" className="empty-link" onClick={() => showProjects(true)}>Choose a project to begin <span aria-hidden="true">→</span></button></div>}
                         </section></div>
