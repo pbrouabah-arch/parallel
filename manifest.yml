@@ -7,9 +7,35 @@ modules:
         function: resolver
       title: parallel
 
+  rovo:mcp:
+    - key: parallel-mcp
+      name: PARALLEL MCP
+      tools:
+        - get-project-overview
+
+  action:
+    - key: get-project-overview
+      name: Get Project Overview
+      function: project-overview
+      actionVerb: GET
+      description: >
+        Retrieve a Jira project overview including issue metrics,
+        completion rate, risk assessment, workload distribution,
+        and task dependencies. Use this tool when analyzing
+        a project's current state.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: The key of the Jira project, for example PAR.
+
   function:
     - key: resolver
       handler: index.handler
+
+    - key: project-overview
+      handler: rovoActions.getProjectOverview
 
 resources:
   - key: main
@@ -18,6 +44,8 @@ resources:
 permissions:
   scopes:
     - read:jira-work
+    - storage:app
+
 
 app:
   runtime:
@@ -25,3 +53,13 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/ac789d81-c5ba-49de-86d0-9e591bc6ebca
+  rovo:
+    tag: parallel
+    description: Jira project simulation, risk and dependency analysis.
+    keywords:
+     - jira
+     - simulation
+     - risk
+     - dependencies
+         
+    

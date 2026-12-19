@@ -16,6 +16,42 @@ function normalizeText(value) {
 }
 
 /**
+ * Normalize Jira issue links.
+ */
+function normalizeIssueLinks(issueLinks) {
+    if (!Array.isArray(issueLinks)) {
+        return [];
+    }
+
+    return issueLinks
+        .filter(link => link && typeof link === 'object')
+        .map(link => {
+            const type = link.type || {};
+
+            if (link.outwardIssue) {
+                return {
+                    issueKey: normalizeText(link.outwardIssue.key),
+                    direction: 'outward',
+                    linkType: normalizeText(type.name),
+                    description: normalizeText(type.outward),
+                };
+            }
+
+            if (link.inwardIssue) {
+                return {
+                    issueKey: normalizeText(link.inwardIssue.key),
+                    direction: 'inward',
+                    linkType: normalizeText(type.name),
+                    description: normalizeText(type.inward),
+                };
+            }
+
+            return null;
+        })
+        .filter(link => link && link.issueKey);
+}
+
+/**
  * Normalize a single Jira issue.
  */
 export function normalizeJiraIssue(issue) {
@@ -36,7 +72,7 @@ export function normalizeJiraIssue(issue) {
         key: normalizeText(issue.key),
 
         projectKey: normalizeText(
-            issue.fields.project?.key
+            fields.project?.key
         ) ?? normalizeText(issue.key.split('-')[0]),
 
         summary: normalizeText(fields.summary),
@@ -62,6 +98,9 @@ export function normalizeJiraIssue(issue) {
         updated: normalizeText(fields.updated),
 
         dueDate: normalizeText(fields.duedate),
+
+        // New dependency information
+        issueLinks: normalizeIssueLinks(fields.issuelinks),
     };
 }
 

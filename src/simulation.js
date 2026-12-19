@@ -3,8 +3,12 @@
  * PARALLEL - Simulation Engine
  *
  * Applies hypothetical changes to either universe.
+ * Recalculates dependencies after simulation.
+ *
  * Never modifies Jira or the original baseline.
  */
+
+import { analyzeDependencies } from './dependencyAnalysis.js';
 
 const ALLOWED_ISSUE_FIELDS = [
     'summary',
@@ -74,7 +78,7 @@ export function applySimulation(universe, change) {
         }
 
         const issue = updatedUniverse.data.issues.find(
-            (item) => item.key === change.issueKey
+            item => item.key === change.issueKey
         );
 
         if (!issue) {
@@ -129,7 +133,6 @@ export function applySimulation(universe, change) {
 
     if (change.targetType === 'project') {
         if (
-            typeof change.field !== 'string' ||
             !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(change.field)
         ) {
             throw new Error('Invalid project variable name.');
@@ -145,7 +148,8 @@ export function applySimulation(universe, change) {
 }
 
 /**
- * Apply a complete scenario's changes.
+ * Apply a complete scenario's changes
+ * and analyze its resulting dependencies.
  */
 export function runSimulation(universe, changes) {
     if (!Array.isArray(changes)) {
@@ -158,9 +162,14 @@ export function runSimulation(universe, changes) {
         result = applySimulation(result, change);
     }
 
+    const dependencyAnalysis = analyzeDependencies(
+        result.data
+    );
+
     return {
         success: true,
         universe: result,
         appliedChanges: changes.length,
+        dependencyAnalysis,
     };
 }

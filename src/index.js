@@ -8,12 +8,22 @@ import { createButterflyMoment } from './butterflyMoment';
 import { runSimulation } from './simulation';
 import { compareUniverses } from './comparison.js';
 import { extractCompletionEvents } from './jiraHistory.js';
+import { analyzeDependencies } from './dependencyAnalysis.js';
+
 import {
     calculateHistoricalThroughput,
     calculateManualThroughput,
     selectHybridThroughput,
     generateProjectProjection,
 } from './projection.js';
+
+import {
+    saveSimulation,
+    getSimulation,
+    listProjectSimulations,
+    deleteSimulation,
+} from './storage.js';
+
 const resolver = new Resolver();
 
 const ISSUE_FIELDS = [
@@ -25,6 +35,7 @@ const ISSUE_FIELDS = [
     'created',
     'updated',
     'duedate',
+    'issuelinks',
 ];
 
 // Validate project keys
@@ -39,8 +50,6 @@ function validateProjectKey(value) {
         ? projectKey
         : null;
 }
-
-// Shared Jira issues retrieval
 
 // Fetch all normalized Jira issues using pagination
 async function fetchProjectIssues(projectKey) {
@@ -163,7 +172,6 @@ async function fetchDoneStatusIds(projectKey) {
         .map((status) => String(status.id));
 }
 
-
 // Fetch all changelog entries for one Jira issue
 async function fetchIssueChangelog(issueKey) {
     const histories = [];
@@ -215,7 +223,6 @@ async function fetchIssueChangelog(issueKey) {
  * Collect completion events for all issues in a Jira project.
  */
 async function fetchProjectCompletionEvents(projectKey) {
-    // Retrieve project issues and Done status IDs
     const [issues, doneStatusIds] = await Promise.all([
         fetchProjectIssues(projectKey),
         fetchDoneStatusIds(projectKey),
@@ -228,7 +235,6 @@ async function fetchProjectCompletionEvents(projectKey) {
     const allEvents = [];
     const batchSize = 5;
 
-    // Fetch changelogs in small batches
     for (let i = 0; i < issues.length; i += batchSize) {
         const batch = issues.slice(i, i + batchSize);
 
@@ -377,7 +383,7 @@ resolver.define('getProjectUniverses', async ({ payload }) => {
     }
 });
 
-// Run both manually defined scenarios
+// Run both manually defined scenarios and save the simulation
 resolver.define('runProjectSimulation', async ({ payload }) => {
     try {
         const projectKey = validateProjectKey(payload?.projectKey);
@@ -414,11 +420,36 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             universes.universeB,
             butterflyMoment.scenarios.B.changes
         );
-
+        const dependencyAnalysis = {
+            baseline: analyzeDependencies(universes.baseline),
+            universeA: resultA.dependencyAnalysis,
+            universeB: resultB.dependencyAnalysis,
+        };
         const comparison = compareUniverses(
             universes.baseline,
             resultA.universe.data,
             resultB.universe.data
+        );
+
+        // Prepare the simulation record
+        const simulationRecord = {
+            id: butterflyMoment.id,
+            projectKey,
+            butterflyMoment,
+            baseline: universes.baseline,
+            universeA: resultA.universe,
+            universeB: resultB.universe,
+            comparison,
+            dependencyAnalysis,
+            simulationSummary: {
+                universeAChanges: resultA.appliedChanges,
+                universeBChanges: resultB.appliedChanges,
+            },
+        };
+
+        // Save simulation in Forge storage
+        const savedSimulation = await saveSimulation(
+            simulationRecord
         );
 
         return {
@@ -429,10 +460,13 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             universeA: resultA.universe,
             universeB: resultB.universe,
             comparison,
+            dependencyAnalysis,
             simulationSummary: {
                 universeAChanges: resultA.appliedChanges,
                 universeBChanges: resultB.appliedChanges,
             },
+            simulationId: savedSimulation.id,
+            savedAt: savedSimulation.savedAt,
         };
     } catch (error) {
         console.error('runProjectSimulation failed:', error);
@@ -440,6 +474,91 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
         return {
             success: false,
             message: error.message || 'Unable to run project simulation.',
+        };
+    }
+});
+
+// Retrieve one saved simulation
+resolver.define('getSavedSimulation', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey || typeof payload?.simulationId !== 'string') {
+            return {
+                success: false,
+                message: 'Valid projectKey and simulationId are required.',
+            };
+        }
+
+        const simulation = await getSimulation(
+            projectKey,
+            payload.simulationId
+        );
+
+        return {
+            success: true,
+            simulation: simulation || null,
+        };
+    } catch (error) {
+        console.error('getSavedSimulation failed:', error);
+
+        return {
+            success: false,
+            message: error.message || 'Unable to retrieve simulation.',
+        };
+    }
+});
+
+// List saved simulations for a project
+resolver.define('getProjectSimulations', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey) {
+            return {
+                success: false,
+                message: 'A valid projectKey is required.',
+            };
+        }
+
+        const simulations = await listProjectSimulations(projectKey);
+
+        return {
+            success: true,
+            simulations,
+        };
+    } catch (error) {
+        console.error('getProjectSimulations failed:', error);
+
+        return {
+            success: false,
+            message: error.message || 'Unable to list simulations.',
+        };
+    }
+});
+
+// Delete one saved simulation
+resolver.define('deleteSavedSimulation', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey || typeof payload?.simulationId !== 'string') {
+            return {
+                success: false,
+                message: 'Valid projectKey and simulationId are required.',
+            };
+        }
+
+        return await deleteSimulation(
+            projectKey,
+            payload.simulationId
+        );
+    } catch (error) {
+        console.error('deleteSavedSimulation failed:', error);
+
+        return {
+            success: false,
+            message: error.message || 'Unable to delete simulation.',
         };
     }
 });
@@ -456,15 +575,12 @@ resolver.define('getProjectProjection', async ({ payload }) => {
             };
         }
 
-        // Retrieve historical completion events
         const completionEvents =
             await fetchProjectCompletionEvents(projectKey);
 
-        // Calculate historical throughput using a 4-week window
         const historicalThroughput =
             calculateHistoricalThroughput(completionEvents);
 
-        // Select historical or manual throughput
         let throughputData;
 
         if (historicalThroughput.completedIssues >= 4) {
@@ -503,7 +619,6 @@ resolver.define('getProjectProjection', async ({ payload }) => {
             );
         }
 
-        // Retrieve the current project snapshot
         const issues = await fetchProjectIssues(projectKey);
 
         const projectData = {
@@ -511,7 +626,6 @@ resolver.define('getProjectProjection', async ({ payload }) => {
             issues,
         };
 
-        // Generate projection
         const projection = generateProjectProjection(
             projectData,
             throughputData
@@ -542,6 +656,51 @@ resolver.define('getProjectProjection', async ({ payload }) => {
             message:
                 error.message ||
                 'Unable to generate project projection.',
+        };
+    }
+});
+
+// Analyze project task dependencies
+resolver.define('getProjectDependencies', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(
+            payload?.projectKey
+        );
+
+        if (!projectKey) {
+            return {
+                success: false,
+                message: 'A valid projectKey is required.',
+            };
+        }
+
+        const issues = await fetchProjectIssues(projectKey);
+
+        const projectData = {
+            projectKey,
+            issues,
+        };
+
+        const dependencyAnalysis =
+            analyzeDependencies(projectData);
+
+        return {
+            success: true,
+            projectKey,
+            totalIssues: issues.length,
+            ...dependencyAnalysis,
+        };
+    } catch (error) {
+        console.error(
+            'getProjectDependencies failed:',
+            error
+        );
+
+        return {
+            success: false,
+            message:
+                error.message ||
+                'Unable to analyze project dependencies.',
         };
     }
 });

@@ -1,9 +1,9 @@
 
 /**
- * PARALLEL - Scenario Comparison Engine
+ * PARALLEL - Advanced Scenario Comparison Engine
  *
- * Compares the original Jira baseline with
- * Universe A and Universe B.
+ * Compares baseline, Universe A and Universe B,
+ * including measurable metrics, risk and resource assessments.
  *
  * This module is read-only.
  */
@@ -53,6 +53,74 @@ function compareDistribution(baseline, universeA, universeB, key) {
             differenceA: aValue - baseValue,
             differenceB: bValue - baseValue,
         };
+    }
+
+    return result;
+}
+
+function compareRiskCategory(baseline, universeA, universeB) {
+    const categories = new Set([
+        ...Object.keys(baseline.categories),
+        ...Object.keys(universeA.categories),
+        ...Object.keys(universeB.categories),
+    ]);
+
+    const result = {};
+
+    for (const category of categories) {
+        const base = baseline.categories[category];
+        const a = universeA.categories[category];
+        const b = universeB.categories[category];
+
+        result[category] = {
+            baseline: base,
+            universeA: a,
+            universeB: b,
+
+            differenceA: a.count - base.count,
+            differenceB: b.count - base.count,
+
+            changeA: a.count > base.count
+                ? 'increased'
+                : a.count < base.count
+                    ? 'decreased'
+                    : 'unchanged',
+
+            changeB: b.count > base.count
+                ? 'increased'
+                : b.count < base.count
+                    ? 'decreased'
+                    : 'unchanged',
+        };
+    }
+
+    return result;
+}
+
+/**
+ * Compare resource distribution and workload indicators.
+ */
+function compareResources(baseline, universeA, universeB) {
+    const metrics = [
+        'assignedMembers',
+        'maxIssuesPerMember',
+        'workloadConcentrationRate',
+    ];
+
+    const result = {
+        baseline: baseline.workloadRisk,
+        universeA: universeA.workloadRisk,
+        universeB: universeB.workloadRisk,
+        differences: {},
+    };
+
+    for (const metric of metrics) {
+        result.differences[metric] = compareMetric(
+            baseline.workloadRisk,
+            universeA.workloadRisk,
+            universeB.workloadRisk,
+            metric
+        );
     }
 
     return result;
@@ -113,5 +181,27 @@ export function compareUniverses(
             universeB,
             'workloadDistribution'
         ),
+
+        resourceComparison: compareResources(
+            baseline,
+            universeA,
+            universeB
+        ),
+
+        riskComparison: {
+            baselineLevel: baseline.riskAssessment.overallLevel,
+            universeALevel: universeA.riskAssessment.overallLevel,
+            universeBLevel: universeB.riskAssessment.overallLevel,
+
+            baseline: baseline.riskAssessment,
+            universeA: universeA.riskAssessment,
+            universeB: universeB.riskAssessment,
+
+            categories: compareRiskCategory(
+                baseline.riskAssessment,
+                universeA.riskAssessment,
+                universeB.riskAssessment
+            ),
+        },
     };
 }
