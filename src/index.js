@@ -431,6 +431,35 @@ resolver.define('getJiraIssues', async ({ payload }) => {
     }
 });
 
+// Fetch project-specific Jira statuses and priorities
+resolver.define('getProjectConfiguration', async ({ payload }) => {
+    try {
+        const projectKey = validateProjectKey(payload?.projectKey);
+
+        if (!projectKey) {
+            return {
+                success: false,
+                message: 'A valid projectKey is required.',
+            };
+        }
+
+        const configuration = await fetchProjectConfiguration(projectKey);
+
+        return {
+            success: true,
+            projectKey,
+            configuration,
+        };
+    } catch (error) {
+        console.error('getProjectConfiguration failed:', error);
+
+        return {
+            success: false,
+            message: 'Unable to retrieve project configuration.',
+        };
+    }
+});
+
 // Generate two scenario plans from a natural-language decision
 resolver.define('generateScenarioPlan', async ({ payload }) => {
     try {
