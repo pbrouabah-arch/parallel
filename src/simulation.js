@@ -18,6 +18,12 @@ const ALLOWED_ISSUE_FIELDS = [
     'dueDate',
 ];
 
+const VALID_STATUS_CATEGORIES = [
+    'new',
+    'indeterminate',
+    'done',
+];
+
 function cloneData(data) {
     return structuredClone(data);
 }
@@ -43,12 +49,10 @@ function validateChange(change) {
 }
 
 /**
- * Finds the actual Jira status category from
- * another issue with the requested status.
- *
- * Does not guess categories from status names.
+ * Finds the actual Jira status category
+ * from the project's Jira configuration.
  */
-function findStatusCategory(issues, requestedStatus) {
+function findStatusCategory(configuration, requestedStatus) {
     const normalizedStatus = String(
         requestedStatus ?? ''
     ).trim().toLowerCase();
@@ -57,23 +61,29 @@ function findStatusCategory(issues, requestedStatus) {
         throw new Error('A valid status is required.');
     }
 
-    const matchingIssue = issues.find(item => {
+    const statuses = Array.isArray(configuration?.statuses)
+        ? configuration.statuses
+        : [];
+
+    const matchingStatus = statuses.find(status => {
         return (
-            typeof item.status === 'string' &&
-            item.status.trim().toLowerCase() === normalizedStatus &&
-            ['new', 'indeterminate', 'done'].includes(
-                item.statusCategory
+            typeof status.name === 'string' &&
+            status.name.trim().toLowerCase() === normalizedStatus &&
+            VALID_STATUS_CATEGORIES.includes(
+                String(status.statusCategory ?? '').toLowerCase()
             )
         );
     });
 
-    if (!matchingIssue) {
+    if (!matchingStatus) {
         throw new Error(
-            `Cannot determine Jira status category for "${requestedStatus}".`
+            `Status "${requestedStatus}" does not exist in Jira project configuration or has an invalid status category.`
         );
     }
 
-    return matchingIssue.statusCategory;
+    return String(
+        matchingStatus.statusCategory
+    ).toLowerCase();
 }
 
 /**
@@ -121,7 +131,7 @@ export function applySimulation(universe, change) {
 
         if (change.field === 'status') {
             const statusCategory = findStatusCategory(
-                updatedUniverse.data.issues,
+                updatedUniverse.data.configuration,
                 change.value
             );
 

@@ -10,6 +10,7 @@ import { compareUniverses } from './comparison.js';
 import { extractCompletionEvents } from './jiraHistory.js';
 import { analyzeDependencies } from './dependencyAnalysis.js';
 import { generateScenarioPlan } from './naturalLanguagePlanner.js';
+
 import {
     calculateHistoricalThroughput,
     calculateManualThroughput,
@@ -94,6 +95,7 @@ async function fetchProjectIssues(projectKey) {
         }
 
         const data = await response.json();
+
         const pageIssues = Array.isArray(data.issues)
             ? data.issues
             : [];
@@ -108,6 +110,88 @@ async function fetchProjectIssues(projectKey) {
     }
 
     return normalizeJiraIssues(allIssues);
+}
+
+// Fetch statuses and priorities available in a Jira project
+async function fetchProjectConfiguration(projectKey) {
+    const projectResponse = await api.asApp().requestJira(
+        route`/rest/api/3/project/${projectKey}/statuses`,
+        {
+            headers: {
+                Accept: 'application/json',
+            },
+        }
+    );
+
+    if (!projectResponse.ok) {
+        throw new Error(
+            `Failed to retrieve project statuses: ${projectResponse.status}`
+        );
+    }
+
+    const projectStatuses = await projectResponse.json();
+
+    const projectStatusIds = new Set(
+        projectStatuses.flatMap((issueType) =>
+            Array.isArray(issueType.statuses)
+                ? issueType.statuses.map((status) => String(status.id))
+                : []
+        )
+    );
+
+    const statusesResponse = await api.asApp().requestJira(
+        route`/rest/api/3/status`,
+        {
+            headers: {
+                Accept: 'application/json',
+            },
+        }
+    );
+
+    if (!statusesResponse.ok) {
+        throw new Error(
+            `Failed to retrieve Jira status details: ${statusesResponse.status}`
+        );
+    }
+
+    const allStatuses = await statusesResponse.json();
+
+    const statuses = allStatuses
+        .filter((status) =>
+            projectStatusIds.has(String(status.id))
+        )
+        .map((status) => ({
+            id: String(status.id),
+            name: status.name,
+            statusCategory: status.statusCategory?.key ?? '',
+        }));
+
+    const prioritiesResponse = await api.asApp().requestJira(
+        route`/rest/api/3/priority`,
+        {
+            headers: {
+                Accept: 'application/json',
+            },
+        }
+    );
+
+    if (!prioritiesResponse.ok) {
+        throw new Error(
+            `Failed to retrieve Jira priorities: ${prioritiesResponse.status}`
+        );
+    }
+
+    const allPriorities = await prioritiesResponse.json();
+
+    const priorities = allPriorities.map((priority) => ({
+        id: String(priority.id),
+        name: priority.name,
+    }));
+
+    return {
+        statuses,
+        priorities,
+    };
 }
 
 // Fetch Done status IDs for a Jira project
@@ -203,6 +287,7 @@ async function fetchIssueChangelog(issueKey) {
         }
 
         const data = await response.json();
+
         const page = Array.isArray(data.values)
             ? data.values
             : [];
@@ -345,6 +430,7 @@ resolver.define('getJiraIssues', async ({ payload }) => {
         };
     }
 });
+
 // Generate two scenario plans from a natural-language decision
 resolver.define('generateScenarioPlan', async ({ payload }) => {
     try {
@@ -375,14 +461,21 @@ resolver.define('generateScenarioPlan', async ({ payload }) => {
             };
         }
 
-        const issues = await fetchProjectIssues(projectKey);
+        // Fetch real Jira project data and configuration
+        const [issues, configuration] = await Promise.all([
+            fetchProjectIssues(projectKey),
+            fetchProjectConfiguration(projectKey),
+        ]);
+
+        const projectData = {
+            projectKey,
+            issues,
+            configuration,
+        };
 
         const plan = await generateScenarioPlan({
             decision: decision.trim(),
-            projectData: {
-                projectKey,
-                issues,
-            },
+            projectData,
         });
 
         return {
@@ -401,6 +494,7 @@ resolver.define('generateScenarioPlan', async ({ payload }) => {
         };
     }
 });
+
 // Create independent universes from the Jira baseline
 resolver.define('getProjectUniverses', async ({ payload }) => {
     try {
@@ -454,11 +548,16 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             payload?.butterflyMoment
         );
 
-        const issues = await fetchProjectIssues(projectKey);
+        // Fetch issues and Jira configuration together
+        const [issues, configuration] = await Promise.all([
+            fetchProjectIssues(projectKey),
+            fetchProjectConfiguration(projectKey),
+        ]);
 
         const projectData = {
             projectKey,
             issues,
+            configuration,
         };
 
         const universes = createUniverses(
@@ -475,18 +574,19 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             universes.universeB,
             butterflyMoment.scenarios.B.changes
         );
+
         const dependencyAnalysis = {
             baseline: analyzeDependencies(universes.baseline),
             universeA: resultA.dependencyAnalysis,
             universeB: resultB.dependencyAnalysis,
         };
+
         const comparison = compareUniverses(
             universes.baseline,
             resultA.universe.data,
             resultB.universe.data
         );
 
-        // Prepare the simulation record
         const simulationRecord = {
             id: butterflyMoment.id,
             projectKey,
@@ -502,7 +602,6 @@ resolver.define('runProjectSimulation', async ({ payload }) => {
             },
         };
 
-        // Save simulation in Forge storage
         const savedSimulation = await saveSimulation(
             simulationRecord
         );

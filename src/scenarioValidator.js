@@ -42,6 +42,16 @@ function validateScenario(scenario, name, projectData, issueMap) {
         fail(`Universe ${name} contains too many changes.`);
     }
 
+    const configuration = projectData.configuration || {};
+
+    const statuses = Array.isArray(configuration.statuses)
+        ? configuration.statuses
+        : [];
+
+    const priorities = Array.isArray(configuration.priorities)
+        ? configuration.priorities
+        : [];
+
     const validatedChanges = [];
 
     for (const change of scenario.changes) {
@@ -65,30 +75,31 @@ function validateScenario(scenario, name, projectData, issueMap) {
         const value = change.value.trim();
 
         if (change.field === 'status') {
-            const matchingIssue = projectData.issues.find(
-                item =>
-                    normalize(item.status) === normalize(value) &&
+            const matchingStatus = statuses.find(
+                status =>
+                    normalize(status.name) === normalize(value) &&
                     VALID_STATUS_CATEGORIES.includes(
-                        item.statusCategory
+                        normalize(status.statusCategory)
                     )
             );
 
-            if (!matchingIssue) {
+            if (!matchingStatus) {
                 fail(
-                    `Status "${value}" does not have a valid Jira status category.`
+                    `Status "${value}" does not exist in Jira project configuration or has an invalid status category.`
                 );
             }
         }
 
         if (change.field === 'priority') {
-            const existingPriorities = new Set(
-                projectData.issues
-                    .map(item => normalize(item.priority))
-                    .filter(Boolean)
+            const existingPriority = priorities.some(
+                priority =>
+                    normalize(priority.name) === normalize(value)
             );
 
-            if (!existingPriorities.has(normalize(value))) {
-                fail(`Priority "${value}" does not exist in this project.`);
+            if (!existingPriority) {
+                fail(
+                    `Priority "${value}" does not exist in this project.`
+                );
             }
         }
 
@@ -130,12 +141,15 @@ function validateScenario(scenario, name, projectData, issueMap) {
 
 export function validateScenarioPlan(plan, projectData) {
     if (
-        !plan ||
-        typeof plan !== 'object' ||
-        !projectData ||
-        !Array.isArray(projectData.issues)
+    !plan ||
+    typeof plan !== 'object' ||
+    !projectData ||
+    !Array.isArray(projectData.issues) ||
+    !projectData.configuration ||
+    !Array.isArray(projectData.configuration.statuses) ||
+    !Array.isArray(projectData.configuration.priorities)
     ) {
-        fail('Invalid scenario plan or project data.');
+    fail('Invalid scenario plan or incomplete Jira project data.');
     }
 
     const issueMap = new Map(

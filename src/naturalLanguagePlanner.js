@@ -97,6 +97,16 @@ function buildProjectContext(projectData) {
     const issues = projectData.issues || [];
     const metrics = calculateProjectMetrics(projectData);
 
+    const configuration = projectData.configuration || {};
+
+    const statuses = Array.isArray(configuration.statuses)
+        ? configuration.statuses
+        : [];
+
+    const priorities = Array.isArray(configuration.priorities)
+        ? configuration.priorities
+        : [];
+
     return {
         projectKey: projectData.projectKey,
         totalIssues: metrics.totalIssues,
@@ -112,6 +122,19 @@ function buildProjectContext(projectData) {
             workloadRisk: metrics.workloadRisk,
             deadlineRisk: metrics.deadlineRisk,
             priorityRisk: metrics.priorityRisk,
+        },
+
+        jiraConfiguration: {
+            statuses: statuses.map(status => ({
+                id: status.id,
+                name: status.name,
+                statusCategory: status.statusCategory,
+            })),
+
+            priorities: priorities.map(priority => ({
+                id: priority.id,
+                name: priority.name,
+            })),
         },
 
         statusDistribution: issues.reduce((result, issue) => {
@@ -244,31 +267,34 @@ RULES:
 
 5. Every issueKey must exist in issueInventory.
 
-6. A status change must use an existing status from
-   statusDistribution that has a known statusCategory.
+6. A status change must use a status listed in
+   jiraConfiguration.statuses. Use its exact name.
 
-7. A priority change must use an existing priority label.
+7. A priority change must use a priority listed in
+   jiraConfiguration.priorities. Use its exact name.
 
-8. Never invent Jira users, account IDs, tasks,
+8. Never invent statuses, status categories, or priorities.
+
+9. Never invent Jira users, account IDs, tasks,
    dependencies, metrics, or deadlines.
 
-9. Never claim that adding team members automatically
-   improves workload or completion rates.
+10. Never claim that adding team members automatically
+    improves workload or completion rates.
 
-10. Never invent numeric predictions or performance improvements.
+11. Never invent numeric predictions or performance improvements.
 
-11. Each universe may contain at most 10 changes.
+12. Each universe may contain at most 10 changes.
 
-12. If the decision cannot be represented using supported
+13. If the decision cannot be represented using supported
     issue changes, return an empty changes array and explain
     the limitation.
 
-13. Preserve the user's intention. Do not replace it
+14. Preserve the user's intention. Do not replace it
     with an unrelated decision.
 
-14. Do not execute simulations or modify Jira.
+15. Do not execute simulations or modify Jira.
 
-15. Return assumptions and limitations honestly.
+16. Return assumptions and limitations honestly.
     Do not present assumptions as verified facts.
 
 Return only JSON matching the requested schema.
