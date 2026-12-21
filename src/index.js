@@ -1,6 +1,8 @@
 
 import Resolver from '@forge/resolver';
 import api, { route } from '@forge/api';
+import { Queue } from '@forge/events';
+import { randomUUID } from 'node:crypto';
 
 import { normalizeJiraIssues } from './normalizer';
 import { createUniverses } from './universe';
@@ -9,7 +11,6 @@ import { runSimulation } from './simulation';
 import { compareUniverses } from './comparison.js';
 import { extractCompletionEvents } from './jiraHistory.js';
 import { analyzeDependencies } from './dependencyAnalysis.js';
-import { generateScenarioPlan } from './naturalLanguagePlanner.js';
 
 import {
     calculateHistoricalThroughput,
@@ -25,7 +26,10 @@ import {
     deleteSimulation,
 } from './storage.js';
 
+import { createPlannerJob, updatePlannerJob, getPlannerJob } from './plannerJobs.js';
+
 const resolver = new Resolver();
+const plannerQueue = new Queue({ key: 'parallel-planner-queue' });
 
 const ISSUE_FIELDS = [
     'summary',
@@ -463,98 +467,120 @@ resolver.define('getProjectConfiguration', async ({ payload }) => {
     }
 });
 
-// Generate two scenario plans from a natural-language decision
+// Generate scenario plans asynchronously
 resolver.define('generateScenarioPlan', async ({ payload }) => {
-    const totalStartedAt = Date.now();
+    const projectKey = validateProjectKey(payload?.projectKey);
+    const decision = payload?.decision;
+
+    if (!projectKey) {
+        return {
+            success: false,
+            error: {
+                code: 'INVALID_PROJECT_KEY',
+                message: 'A valid projectKey is required.',
+            },
+        };
+    }
+
+    if (
+        typeof decision !== 'string' ||
+        decision.trim().length < 5 ||
+        decision.trim().length > 2000
+    ) {
+        return {
+            success: false,
+            error: {
+                code: 'INVALID_DECISION',
+                message: 'Decision must contain between 5 and 2000 characters.',
+            },
+        };
+    }
+
+    const jobId = randomUUID();
 
     try {
-        const projectKey = validateProjectKey(payload?.projectKey);
-        const decision = payload?.decision;
+        await createPlannerJob(projectKey, jobId);
 
-        if (!projectKey) {
-            return {
-                success: false,
-                error: {
-                    code: 'INVALID_PROJECT_KEY',
-                    message: 'A valid projectKey is required.',
-                },
-            };
-        }
-
-        if (
-            typeof decision !== 'string' ||
-            decision.trim().length < 5 ||
-            decision.trim().length > 2000
-        ) {
-            return {
-                success: false,
-                error: {
-                    code: 'INVALID_DECISION',
-                    message: 'Decision must contain between 5 and 2000 characters.',
-                },
-            };
-        }
-
-        // Fetch real Jira project data and configuration.
-        const jiraStartedAt = Date.now();
-
-        const [issues, configuration] = await Promise.all([
-            fetchProjectIssues(projectKey),
-            fetchProjectConfiguration(projectKey),
-        ]);
-
-        const jiraDurationMs = Date.now() - jiraStartedAt;
-
-        console.info('Scenario planner Jira data fetched:', {
-            projectKey,
-            issueCount: issues.length,
-            jiraDurationMs,
-        });
-
-        const projectData = {
-            projectKey,
-            issues,
-            configuration,
-        };
-
-        // Generate the two hypothetical scenarios.
-        const planningStartedAt = Date.now();
-
-        const plan = await generateScenarioPlan({
-            decision: decision.trim(),
-            projectData,
-        });
-
-        const planningDurationMs = Date.now() - planningStartedAt;
-
-        console.info('Scenario planner resolver completed:', {
-            projectKey,
-            issueCount: issues.length,
-            jiraDurationMs,
-            planningDurationMs,
-            totalDurationMs: Date.now() - totalStartedAt,
+        await plannerQueue.push({
+            body: {
+                projectKey,
+                decision: decision.trim(),
+                jobId,
+            },
         });
 
         return {
+            success: true,
             projectKey,
-            ...plan,
+            jobId,
+            status: 'queued',
         };
     } catch (error) {
-        console.error('generateScenarioPlan failed:', {
-            message: error.message,
-            durationMs: Date.now() - totalStartedAt,
-        });
+        console.error('Failed to queue scenario planner job:', error.message);
+
+        try {
+            await updatePlannerJob(projectKey, jobId, {
+                status: 'failed',
+                error: 'Unable to start scenario planning.',
+            });
+        } catch (storageError) {
+            console.error('Failed to update planner job:', storageError.message);
+        }
 
         return {
             success: false,
             error: {
-                code: 'PLAN_GENERATION_FAILED',
-                message: 'Unable to generate scenario plans.',
+                code: 'PLAN_QUEUE_FAILED',
+                message: 'Unable to start scenario planning.',
             },
         };
     }
 });
 
+// Retrieve asynchronous scenario planner job status
+resolver.define('getScenarioPlanStatus', async ({ payload }) => {
+    const projectKey = validateProjectKey(payload?.projectKey);
+    const jobId = payload?.jobId;
+
+    if (!projectKey || typeof jobId !== 'string' || !jobId.trim()) {
+        return {
+            success: false,
+            error: {
+                code: 'INVALID_JOB_REFERENCE',
+                message: 'A valid projectKey and jobId are required.',
+            },
+        };
+    }
+
+    try {
+        const job = await getPlannerJob(projectKey, jobId);
+
+        if (!job) {
+            return {
+                success: false,
+                error: {
+                    code: 'JOB_NOT_FOUND',
+                    message: 'Scenario planning job was not found.',
+                },
+            };
+        }
+
+        return {
+            success: true,
+            job,
+        };
+    } catch (error) {
+        console.error('Failed to retrieve planner job:', error.message);
+
+        return {
+            success: false,
+            error: {
+                code: 'JOB_LOOKUP_FAILED',
+                message: 'Unable to retrieve scenario planning status.',
+            },
+        };
+    }
+});
 // Create independent universes from the Jira baseline
 resolver.define('getProjectUniverses', async ({ payload }) => {
     try {

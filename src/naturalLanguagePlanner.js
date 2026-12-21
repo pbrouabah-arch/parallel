@@ -7,7 +7,7 @@ const GEMINI_MODEL = 'gemini-3.8-flash';
 const GEMINI_URL =
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-const GEMINI_TIMEOUT_MS = 12000;
+const GEMINI_TIMEOUT_MS = 20000;
 
 // Keep the schema simple to reduce structured-output complexity.
 const SCENARIO_SCHEMA = {
@@ -359,7 +359,7 @@ Return only JSON matching the requested schema.
             error.name === 'AbortError'
         ) {
             throw new Error(
-                'Gemini request timed out after 12 seconds.'
+                'Gemini request timed out after 20 seconds.'
             );
         }
 
