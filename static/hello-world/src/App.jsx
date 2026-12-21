@@ -674,9 +674,9 @@ function ReviewRunScreen({ project, draft, runLoading, runError, onRun, onBack, 
                     <ul>{scenario.changes.map((change, index) => <li key={`${change.targetType}-${change.issueKey || change.field}-${index}`}>{formatScenarioChange(change)}</li>)}</ul>
                 </article>;
             })}</div>
-            {runError && <p className="run-error-message" role="alert">{runError}<button type="button" onClick={onRun} disabled={runLoading}>Try again</button></p>}
+            {runError && <p className="run-error-message" role="alert">{runError}<button type="button" onClick={() => onRun()} disabled={runLoading}>Try again</button></p>}
         </section>
-        <footer className="universe-step-actions"><button type="button" className="moment-back-button" onClick={onBack} disabled={runLoading}>← Back to Universes A &amp; B</button><button type="button" className="moment-back-button" onClick={onBackToMoment} disabled={runLoading}>Back to Butterfly Moment</button><button type="button" className="moment-continue-button" onClick={onRun} disabled={runLoading}>{runLoading ? 'Running…' : 'Run Simulation'}</button></footer>
+        <footer className="universe-step-actions"><button type="button" className="moment-back-button" onClick={onBack} disabled={runLoading}>← Back to Universes A &amp; B</button><button type="button" className="moment-back-button" onClick={onBackToMoment} disabled={runLoading}>Back to Butterfly Moment</button><button type="button" className="moment-continue-button" onClick={() => onRun()} disabled={runLoading}>{runLoading ? 'Running…' : 'Run Simulation'}</button></footer>
     </SimulationSetupFrame>;
 }
 
