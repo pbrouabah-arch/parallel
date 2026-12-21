@@ -1103,6 +1103,11 @@ function App() {
     const [planGenerationError, setPlanGenerationError] = useState('');
     const planGenerationLock = useRef(false);
     const planRequestId = useRef(0);
+    const planPollingTimer = useRef(null);
+    useEffect(() => () => {
+        planRequestId.current += 1;
+        if (planPollingTimer.current) clearTimeout(planPollingTimer.current);
+    }, []);
     const momentValues = simulationDraft.butterflyMoment;
     const universeValues = simulationDraft.universes;
     const setMomentValues = (update) => setSimulationDraft((current) => ({
@@ -1214,7 +1219,7 @@ function App() {
         setGeneratedPlan(null);
         try {
             const { invoke } = await import('@forge/bridge');
-            const response = await invoke('generateScenarioPlan', {
+            let response = await invoke('generateScenarioPlan', {
                 projectKey: requestProjectKey,
                 decision: submittedDecision,
             });
@@ -1229,6 +1234,36 @@ function App() {
                 };
                 setPlanGenerationError(knownErrors[code] || response?.message || response?.error?.message || 'Scenario generation failed. Please try again.');
                 return;
+            }
+            if (response.jobId) {
+                const jobId = response.jobId;
+                while (requestId === planRequestId.current) {
+                    await new Promise((resolve) => {
+                        planPollingTimer.current = setTimeout(resolve, 2000);
+                    });
+                    planPollingTimer.current = null;
+                    if (requestId !== planRequestId.current) return;
+
+                    response = await invoke('getScenarioPlanStatus', {
+                        projectKey: requestProjectKey,
+                        jobId,
+                    });
+                    if (requestId !== planRequestId.current) return;
+
+                    const job = response?.job;
+                    if (!job || ['queued', 'running'].includes(job.status)) continue;
+                    if (job.status === 'failed') {
+                        setPlanGenerationError(job.error || 'Scenario generation failed. Please try again.');
+                        return;
+                    }
+                    if (job.status === 'completed') {
+                        response = job.result;
+                        break;
+                    }
+                    setPlanGenerationError(response?.message || 'Scenario generation failed. Please try again.');
+                    return;
+                }
+                if (requestId !== planRequestId.current) return;
             }
             if (response.projectKey && response.projectKey !== requestProjectKey) {
                 setPlanGenerationError('The generated plan belongs to a different Jira project. Generate it again for the selected project.');
