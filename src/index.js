@@ -114,14 +114,31 @@ async function fetchProjectIssues(projectKey) {
 
 // Fetch statuses and priorities available in a Jira project
 async function fetchProjectConfiguration(projectKey) {
-    const projectResponse = await api.asApp().requestJira(
-        route`/rest/api/3/project/${projectKey}/statuses`,
-        {
-            headers: {
-                Accept: 'application/json',
-            },
-        }
-    );
+    const requestOptions = {
+        headers: {
+            Accept: 'application/json',
+        },
+    };
+
+    // Fetch all three Jira resources concurrently.
+    const [
+        projectResponse,
+        statusesResponse,
+        prioritiesResponse,
+    ] = await Promise.all([
+        api.asApp().requestJira(
+            route`/rest/api/3/project/${projectKey}/statuses`,
+            requestOptions
+        ),
+        api.asApp().requestJira(
+            route`/rest/api/3/status`,
+            requestOptions
+        ),
+        api.asApp().requestJira(
+            route`/rest/api/3/priority`,
+            requestOptions
+        ),
+    ]);
 
     if (!projectResponse.ok) {
         throw new Error(
@@ -129,7 +146,27 @@ async function fetchProjectConfiguration(projectKey) {
         );
     }
 
-    const projectStatuses = await projectResponse.json();
+    if (!statusesResponse.ok) {
+        throw new Error(
+            `Failed to retrieve Jira status details: ${statusesResponse.status}`
+        );
+    }
+
+    if (!prioritiesResponse.ok) {
+        throw new Error(
+            `Failed to retrieve Jira priorities: ${prioritiesResponse.status}`
+        );
+    }
+
+    const [
+        projectStatuses,
+        allStatuses,
+        allPriorities,
+    ] = await Promise.all([
+        projectResponse.json(),
+        statusesResponse.json(),
+        prioritiesResponse.json(),
+    ]);
 
     const projectStatusIds = new Set(
         projectStatuses.flatMap((issueType) =>
@@ -138,23 +175,6 @@ async function fetchProjectConfiguration(projectKey) {
                 : []
         )
     );
-
-    const statusesResponse = await api.asApp().requestJira(
-        route`/rest/api/3/status`,
-        {
-            headers: {
-                Accept: 'application/json',
-            },
-        }
-    );
-
-    if (!statusesResponse.ok) {
-        throw new Error(
-            `Failed to retrieve Jira status details: ${statusesResponse.status}`
-        );
-    }
-
-    const allStatuses = await statusesResponse.json();
 
     const statuses = allStatuses
         .filter((status) =>
@@ -165,23 +185,6 @@ async function fetchProjectConfiguration(projectKey) {
             name: status.name,
             statusCategory: status.statusCategory?.key ?? '',
         }));
-
-    const prioritiesResponse = await api.asApp().requestJira(
-        route`/rest/api/3/priority`,
-        {
-            headers: {
-                Accept: 'application/json',
-            },
-        }
-    );
-
-    if (!prioritiesResponse.ok) {
-        throw new Error(
-            `Failed to retrieve Jira priorities: ${prioritiesResponse.status}`
-        );
-    }
-
-    const allPriorities = await prioritiesResponse.json();
 
     const priorities = allPriorities.map((priority) => ({
         id: String(priority.id),
@@ -462,6 +465,8 @@ resolver.define('getProjectConfiguration', async ({ payload }) => {
 
 // Generate two scenario plans from a natural-language decision
 resolver.define('generateScenarioPlan', async ({ payload }) => {
+    const totalStartedAt = Date.now();
+
     try {
         const projectKey = validateProjectKey(payload?.projectKey);
         const decision = payload?.decision;
@@ -490,11 +495,21 @@ resolver.define('generateScenarioPlan', async ({ payload }) => {
             };
         }
 
-        // Fetch real Jira project data and configuration
+        // Fetch real Jira project data and configuration.
+        const jiraStartedAt = Date.now();
+
         const [issues, configuration] = await Promise.all([
             fetchProjectIssues(projectKey),
             fetchProjectConfiguration(projectKey),
         ]);
+
+        const jiraDurationMs = Date.now() - jiraStartedAt;
+
+        console.info('Scenario planner Jira data fetched:', {
+            projectKey,
+            issueCount: issues.length,
+            jiraDurationMs,
+        });
 
         const projectData = {
             projectKey,
@@ -502,9 +517,22 @@ resolver.define('generateScenarioPlan', async ({ payload }) => {
             configuration,
         };
 
+        // Generate the two hypothetical scenarios.
+        const planningStartedAt = Date.now();
+
         const plan = await generateScenarioPlan({
             decision: decision.trim(),
             projectData,
+        });
+
+        const planningDurationMs = Date.now() - planningStartedAt;
+
+        console.info('Scenario planner resolver completed:', {
+            projectKey,
+            issueCount: issues.length,
+            jiraDurationMs,
+            planningDurationMs,
+            totalDurationMs: Date.now() - totalStartedAt,
         });
 
         return {
@@ -512,7 +540,10 @@ resolver.define('generateScenarioPlan', async ({ payload }) => {
             ...plan,
         };
     } catch (error) {
-        console.error('generateScenarioPlan failed:', error);
+        console.error('generateScenarioPlan failed:', {
+            message: error.message,
+            durationMs: Date.now() - totalStartedAt,
+        });
 
         return {
             success: false,

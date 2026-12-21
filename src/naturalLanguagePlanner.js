@@ -7,6 +7,8 @@ const GEMINI_MODEL = 'gemini-3.8-flash';
 const GEMINI_URL =
     `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
+const GEMINI_TIMEOUT_MS = 12000;
+
 // Keep the schema simple to reduce structured-output complexity.
 const SCENARIO_SCHEMA = {
     type: 'OBJECT',
@@ -214,6 +216,8 @@ export async function generateScenarioPlan({
     decision,
     projectData,
 }) {
+    const totalStartedAt = Date.now();
+
     const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
@@ -238,7 +242,16 @@ export async function generateScenarioPlan({
         throw new Error('Valid Jira project data is required.');
     }
 
+    // Measure project context preparation.
+    const contextStartedAt = Date.now();
+
     const projectContext = buildProjectContext(projectData);
+
+    console.info('Scenario planner context prepared:', {
+        durationMs: Date.now() - contextStartedAt,
+        projectKey: projectData.projectKey,
+        issueCount: projectData.issues.length,
+    });
 
     const prompt = `
 You are PARALLEL's decision planning engine.
@@ -300,39 +313,108 @@ RULES:
 Return only JSON matching the requested schema.
 `;
 
-    const response = await fetch(GEMINI_URL, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-            contents: [
-                {
-                    role: 'user',
-                    parts: [{ text: prompt }],
-                },
-            ],
-            generationConfig: {
-                temperature: 0.2,
-                maxOutputTokens: 4096,
-                responseMimeType: 'application/json',
-                responseJsonSchema: RESPONSE_SCHEMA,
+    console.info('Scenario planner prompt prepared:', {
+        promptLength: prompt.length,
+    });
+
+    // Call Gemini with an internal timeout.
+    const geminiStartedAt = Date.now();
+
+    let response;
+
+    try {
+        response = await fetch(GEMINI_URL, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey,
             },
-        }),
+            signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
+            body: JSON.stringify({
+                contents: [
+                    {
+                        role: 'user',
+                        parts: [{ text: prompt }],
+                    },
+                ],
+                generationConfig: {
+                    temperature: 0.2,
+                    maxOutputTokens: 4096,
+                    responseMimeType: 'application/json',
+                    responseJsonSchema: RESPONSE_SCHEMA,
+                },
+            }),
+        });
+    } catch (error) {
+        const duration = Date.now() - geminiStartedAt;
+
+        console.error('Gemini request failed:', {
+            durationMs: duration,
+            errorName: error.name,
+            message: error.message,
+        });
+
+        if (
+            error.name === 'TimeoutError' ||
+            error.name === 'AbortError'
+        ) {
+            throw new Error(
+                'Gemini request timed out after 12 seconds.'
+            );
+        }
+
+        throw new Error('Could not connect to Gemini API.');
+    }
+
+    console.info('Gemini response received:', {
+        status: response.status,
+        durationMs: Date.now() - geminiStartedAt,
     });
 
     if (!response.ok) {
+        let errorDetails = '';
+
+        try {
+            errorDetails = await response.text();
+        } catch (error) {
+            console.error('Could not read Gemini error response:', {
+                message: error.message,
+            });
+        }
+
+        console.error('Gemini API error:', {
+            status: response.status,
+            details: errorDetails.slice(0, 1000),
+        });
+
         throw new Error(
             `Gemini API request failed with status ${response.status}.`
         );
     }
 
-    const result = await response.json();
+    let result;
+
+    try {
+        result = await response.json();
+    } catch (error) {
+        console.error('Gemini returned invalid response JSON:', {
+            message: error.message,
+            durationMs: Date.now() - geminiStartedAt,
+        });
+
+        throw new Error(
+            'Gemini returned an unreadable response.'
+        );
+    }
 
     const candidate = result.candidates?.[0];
 
     if (!candidate || candidate.finishReason === 'SAFETY') {
+        console.error('Gemini returned no usable candidate:', {
+            finishReason: candidate?.finishReason ?? 'NO_CANDIDATE',
+            durationMs: Date.now() - geminiStartedAt,
+        });
+
         throw new Error(
             'Gemini could not generate a usable scenario plan.'
         );
@@ -350,9 +432,16 @@ Return only JSON matching the requested schema.
 
     try {
         parsedPlan = JSON.parse(generatedText);
-    } catch {
+    } catch (error) {
+        console.error('Gemini returned invalid plan JSON:', {
+            message: error.message,
+        });
+
         throw new Error('Gemini returned invalid JSON.');
     }
+
+    // Validate the generated plan.
+    const validationStartedAt = Date.now();
 
     const metadata = validatePlanMetadata(parsedPlan);
 
@@ -360,6 +449,14 @@ Return only JSON matching the requested schema.
         metadata,
         projectData
     );
+
+    console.info('Scenario planner completed:', {
+        projectKey: projectData.projectKey,
+        issueCount: projectData.issues.length,
+        geminiDurationMs: Date.now() - geminiStartedAt,
+        validationDurationMs: Date.now() - validationStartedAt,
+        totalDurationMs: Date.now() - totalStartedAt,
+    });
 
     return {
         success: true,

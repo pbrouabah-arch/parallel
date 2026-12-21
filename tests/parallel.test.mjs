@@ -96,10 +96,53 @@ const validMoment = {
 function createTestSetup() {
     const issues = normalizeJiraIssues(jiraIssues);
 
-    const projectData = {
-        projectKey: 'PAR',
-        issues,
-    };
+   
+const projectData = {
+    projectKey: 'PAR',
+    issues,
+    configuration: {
+        statuses: [
+            {
+                id: '1',
+                name: 'To Do',
+                statusCategory: 'new',
+            },
+            {
+                id: '2',
+                name: 'In Progress',
+                statusCategory: 'indeterminate',
+            },
+            {
+                id: '3',
+                name: 'Done',
+                statusCategory: 'done',
+            },
+        ],
+        priorities: [
+            {
+                id: '1',
+                name: 'Highest',
+            },
+            {
+                id: '2',
+                name: 'High',
+            },
+            {
+                id: '3',
+                name: 'Medium',
+            },
+            {
+                id: '4',
+                name: 'Low',
+            },
+            {
+                id: '5',
+                name: 'Lowest',
+            },
+        ],
+    },
+};
+
 
     const moment = createButterflyMoment(validMoment);
 
