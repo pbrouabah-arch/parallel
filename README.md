@@ -167,7 +167,7 @@ forge deploy --environment development
 Install or upgrade the development installation:
 
 ```bash
-forge install --upgrade --site YOUR-SITE.atlassian.net --product jira --environment development
+forge.cmd install --upgrade --site bissou409.atlassian.net --product jira --environment development
 ```
 
 Configure the required Gemini credentials securely before using AI-powered planning. Never commit API keys or secrets to the repository.
