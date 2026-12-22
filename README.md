@@ -14,6 +14,10 @@ What if a team adds more developers? What if a feature is postponed? What if a n
 
 Instead of relying only on assumptions, PARALLEL allows teams to explore these possibilities through independent simulated universes.
 
+## User Experience
+
+PARALLEL displays Universe A and Universe B side by side, using violet and cyan to distinguish the two scenarios. These colors stay consistent from configuration to simulation results, making it easier to follow each scenario and compare outcomes.
+
 ## Key Features
 
 ### 1. Butterfly Moment
