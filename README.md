@@ -1,4 +1,4 @@
-# PARALLEL — One Project. Two Possible Futures.
+# PARALLEL  One Project. Two Possible Futures.
 
 **Explore decisions. Compare outcomes. Choose your future.**
 
@@ -184,6 +184,6 @@ Our goal is to move beyond simply tracking project progress and help teams explo
 
 ---
 
-**PARALLEL — One Project. Two Possible Futures.**
+**PARALLEL  One Project. Two Possible Futures.**
 
 Built for Codegeist 2026.
